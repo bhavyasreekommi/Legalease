@@ -1,0 +1,6 @@
+{
+  "name": "LegalEase AI",
+  "description": "Intelligent legal document analysis and plain-language interpretation using grounded retrieval-augmented generation, clause-aware citations, risk classification, and automated reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
