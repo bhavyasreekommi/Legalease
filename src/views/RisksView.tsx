@@ -58,7 +58,7 @@ export function RisksView({ documents, risks, selectedDocumentId }: RisksViewPro
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-50">
+          <h1 className="font-editorial text-2xl sm:text-[1.8rem] font-normal tracking-tight text-slate-50">
             Risk Analysis
           </h1>
           <p className="mt-1 text-sm text-slate-400">
@@ -192,7 +192,7 @@ export function RisksView({ documents, risks, selectedDocumentId }: RisksViewPro
                       <span className="text-slate-600">·</span>
                       <span className="text-slate-400">{risk.category}</span>
                       <span className="text-slate-600">·</span>
-                      <span className="font-mono text-cyan-300">{risk.sourceLabel}</span>
+                      <span className="font-mono text-sky-300">{risk.sourceLabel}</span>
                     </div>
                     <h2 className="text-sm font-semibold text-slate-100">{risk.title}</h2>
                     <p className="text-xs text-slate-400 line-clamp-2">{risk.plainExplanation}</p>

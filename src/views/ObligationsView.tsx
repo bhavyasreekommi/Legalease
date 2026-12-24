@@ -50,7 +50,7 @@ export function ObligationsView({
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-50">
+          <h1 className="font-editorial text-2xl sm:text-[1.8rem] font-normal tracking-tight text-slate-50">
             Party-Wise Obligations
           </h1>
           <p className="mt-1 text-sm text-slate-400">
@@ -139,7 +139,7 @@ export function ObligationsView({
                     <td className="px-4 py-4 text-slate-300 whitespace-nowrap">
                       {ob.deadlineRef || '—'}
                     </td>
-                    <td className="px-5 py-4 font-mono text-[11px] text-cyan-300 whitespace-nowrap">
+                    <td className="px-5 py-4 font-mono text-[11px] text-sky-300 whitespace-nowrap">
                       {ob.sourceLabel}
                     </td>
                   </tr>

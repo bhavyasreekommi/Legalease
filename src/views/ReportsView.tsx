@@ -62,7 +62,7 @@ export function ReportsView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-50">
+          <h1 className="font-editorial text-2xl sm:text-[1.8rem] font-normal tracking-tight text-slate-50">
             Automated Reports
           </h1>
           <p className="mt-1 text-sm text-slate-400">

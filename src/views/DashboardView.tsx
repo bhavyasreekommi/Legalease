@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { ArrowRight, FileText, ShieldAlert, Upload } from 'lucide-react';
-import type { DashboardMetrics, DocumentRecord } from '../../shared/types';
+import type { AuthUser, DashboardMetrics, DocumentRecord } from '../../shared/types';
 import { formatBytes, formatDateShort } from '../api';
 import type { ViewId } from '../components/Sidebar';
 import { UploadPanel } from '../components/UploadPanel';
 
 interface DashboardViewProps {
+  user: AuthUser;
   metrics: DashboardMetrics | null;
   loading: boolean;
   onNavigate: (view: ViewId) => void;
@@ -13,9 +14,10 @@ interface DashboardViewProps {
   onDocumentUploaded: (doc: DocumentRecord) => void;
 }
 
-const BACKDROP_IMG = '/src/assets/images/legal_glass_backdrop_1798041114237.jpg';
+const BACKDROP_IMG = '/src/assets/images/warm_glass_atelier_1798049931712.jpg';
 
 export function DashboardView({
+  user,
   metrics,
   loading,
   onNavigate,
@@ -24,35 +26,39 @@ export function DashboardView({
 }: DashboardViewProps) {
   const [imgError, setImgError] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
+  const firstName = user.fullName.trim().split(/\s+/)[0] || 'there';
 
   return (
     <div className="space-y-5">
-      {/* Welcome hero banner with generated architectural backdrop */}
-      <section className="relative overflow-hidden rounded-2xl border border-slate-800/80 min-h-[168px] flex items-end">
+      {/* Welcome hero banner with warm sunlit glass atelier photograph */}
+      <section className="relative overflow-hidden rounded-3xl border border-[#f2dcc0]/18 min-h-[192px] flex items-end shadow-[0_22px_50px_-16px_rgba(6,3,1,0.72)]">
         {!imgError ? (
           <img
             src={BACKDROP_IMG}
-            alt="Glass architectural facade representing LegalEase AI"
+            alt="Sunlit walnut and curved glass law library atelier"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
-            className="absolute inset-0 h-full w-full object-cover object-center opacity-55"
+            className="absolute inset-0 h-full w-full object-cover object-center opacity-60"
           />
         ) : (
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-br from-slate-900 via-sky-950/50 to-indigo-950/40"
+            className="absolute inset-0 bg-gradient-to-br from-[#231911] via-[#1a130d] to-[#131814]"
           />
         )}
         <div
           aria-hidden="true"
-          className="absolute inset-0 bg-gradient-to-r from-[#070b14]/95 via-[#070b14]/82 to-[#070b14]/45"
+          className="absolute inset-0 bg-gradient-to-r from-[#130e09]/95 via-[#18110b]/78 to-[#1a130d]/35"
         />
-        <div className="relative z-10 flex w-full flex-col lg:flex-row lg:items-end justify-between gap-5 p-5 sm:p-7">
+        <div className="relative z-10 flex w-full flex-col lg:flex-row lg:items-end justify-between gap-5 p-5 sm:p-8">
           <div className="max-w-2xl">
-            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-50 [text-wrap:balance]">
+            <p className="text-xs font-medium text-sky-200/90 mb-2">
+              Good to see you, {firstName}
+            </p>
+            <h1 className="font-editorial text-2xl sm:text-3xl lg:text-[2.15rem] font-normal leading-[1.16] tracking-tight text-[#faf4ea] [text-wrap:balance]">
               Plain-language legal review, grounded in source evidence.
             </h1>
-            <p className="mt-2.5 text-sm leading-relaxed text-slate-300 max-w-xl">
+            <p className="mt-2.5 text-sm leading-relaxed text-[#e6d8c4]/85 max-w-xl">
               Upload contracts, leases, or notices to extract structured clauses, verify citations against original pages or sections, map obligations, track deadlines, and export 12-section reports.
             </p>
           </div>
@@ -60,7 +66,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => setShowUpload((v) => !v)}
-              className="inline-flex items-center gap-2 rounded-lg bg-sky-500 px-4 py-2.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 transition-colors whitespace-nowrap"
+              className="liquid-btn-primary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold whitespace-nowrap"
             >
               <Upload className="h-3.5 w-3.5" aria-hidden="true" />
               {showUpload ? 'Hide Upload Panel' : 'Upload Document'}
@@ -68,7 +74,7 @@ export function DashboardView({
             <button
               type="button"
               onClick={() => onNavigate('assistant')}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-600/80 bg-slate-900/70 px-4 py-2.5 text-xs font-medium text-slate-100 hover:bg-slate-800/80 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2 rounded-xl border border-[#f2dcc0]/24 bg-[#1a130d]/60 backdrop-blur-xl px-4 py-2.5 text-xs font-medium text-[#f5ece0] hover:bg-[#f2dcc0]/12 transition-colors whitespace-nowrap shadow-[inset_0_1px_0_rgba(255,248,232,0.16)]"
             >
               Ask AI Assistant
               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

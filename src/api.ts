@@ -1,4 +1,5 @@
 import type {
+  AuthUser,
   ChatMessage,
   DashboardMetrics,
   DeadlineItem,
@@ -13,24 +14,40 @@ import type {
   SettingsStatus,
 } from '../shared/types';
 
-const SESSION_KEY = 'legalease_workspace_session';
+// Hold opaque session token strictly in memory (never localStorage/sessionStorage).
+// Reload persistence uses the server's HttpOnly; SameSite=None; Secure; Partitioned cookie.
+let inMemoryToken: string | null = null;
+let unauthorizedHandler: (() => void) | null = null;
 
-export function getWorkspaceSessionId(): string {
-  try {
-    const existing = window.localStorage.getItem(SESSION_KEY);
-    if (existing && existing.length >= 6) return existing;
-    const next = `ws-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
-    window.localStorage.setItem(SESSION_KEY, next);
-    return next;
-  } catch {
-    return 'default-workspace';
-  }
+export function setAuthToken(token: string | null): void {
+  inMemoryToken = token;
 }
 
-async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers);
-  headers.set('x-session-id', getWorkspaceSessionId());
-  const res = await fetch(url, { ...init, headers });
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function buildAuthHeaders(existing?: HeadersInit): Headers {
+  const headers = new Headers(existing);
+  headers.set('X-Requested-With', 'LegalEase');
+  if (inMemoryToken) {
+    headers.set('Authorization', `Bearer ${inMemoryToken}`);
+  }
+  return headers;
+}
+
+async function apiFetch<T>(url: string, init: RequestInit = {}, skipAuthRedirect = false): Promise<T> {
+  const headers = buildAuthHeaders(init.headers);
+  const res = await fetch(url, {
+    ...init,
+    headers,
+    credentials: 'include',
+  });
+
+  if (res.status === 401 && !skipAuthRedirect && unauthorizedHandler) {
+    inMemoryToken = null;
+    unauthorizedHandler();
+  }
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
@@ -48,6 +65,82 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
     throw err;
   }
   return res.json() as Promise<T>;
+}
+
+export async function fetchCurrentUser(): Promise<AuthUser | null> {
+  try {
+    const data = await apiFetch<{ user: AuthUser | null }>('/api/auth/me', {}, true);
+    return data.user ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function signupAccount(payload: {
+  fullName: string;
+  email?: string;
+  phone?: string;
+  organization?: string;
+  password: string;
+}): Promise<AuthUser> {
+  const data = await apiFetch<{ token: string; user: AuthUser }>(
+    '/api/auth/signup',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+  setAuthToken(data.token);
+  return data.user;
+}
+
+export async function loginAccount(identifier: string, password: string): Promise<AuthUser> {
+  const data = await apiFetch<{ token: string; user: AuthUser }>(
+    '/api/auth/login',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, password }),
+    },
+    true
+  );
+  setAuthToken(data.token);
+  return data.user;
+}
+
+export async function logoutAccount(): Promise<void> {
+  try {
+    await apiFetch('/api/auth/logout', { method: 'POST' }, true);
+  } finally {
+    setAuthToken(null);
+  }
+}
+
+export async function updateAccountProfile(payload: {
+  fullName: string;
+  organization?: string;
+  email?: string;
+  phone?: string;
+}): Promise<AuthUser> {
+  const data = await apiFetch<{ user: AuthUser }>('/api/auth/profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return data.user;
+}
+
+export async function changeAccountPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  await apiFetch('/api/auth/change-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
 }
 
 export async function fetchDashboard(): Promise<DashboardMetrics> {
@@ -162,13 +255,11 @@ export async function downloadReport(
   format: 'pdf' | 'docx' | 'txt',
   sections: ReportSectionId[]
 ): Promise<string> {
-  const headers = new Headers({
-    'Content-Type': 'application/json',
-    'x-session-id': getWorkspaceSessionId(),
-  });
+  const headers = buildAuthHeaders({ 'Content-Type': 'application/json' });
   const res = await fetch(`/api/reports/${encodeURIComponent(documentId)}`, {
     method: 'POST',
     headers,
+    credentials: 'include',
     body: JSON.stringify({ format, sections }),
   });
 
@@ -205,7 +296,8 @@ export async function fetchSettings(): Promise<SettingsStatus> {
 
 export async function downloadSampleDocument(filename: string): Promise<void> {
   const res = await fetch(`/api/sample-documents/${encodeURIComponent(filename)}`, {
-    headers: { 'x-session-id': getWorkspaceSessionId() },
+    headers: buildAuthHeaders(),
+    credentials: 'include',
   });
   if (!res.ok) {
     throw new Error(`Unable to download sample file (${res.status}).`);

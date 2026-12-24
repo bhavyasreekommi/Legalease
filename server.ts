@@ -17,11 +17,21 @@ import {
 } from './server/config';
 import {
   resolveSafePath,
-  resolveSessionId,
   sanitizeFilename,
   toSafeErrorMessage,
   validateUploadedFile,
 } from './server/security';
+import {
+  checkAuthRateLimit,
+  destroyRequestSession,
+  hashPassword,
+  issueSessionForUser,
+  normalizeEmail,
+  normalizePhone,
+  requireAuth,
+  resolveAuthenticatedUser,
+  verifyPassword,
+} from './server/auth';
 import { extractDocumentContent } from './server/document/extractor';
 import { buildChunksFromClauses, segmentClauses } from './server/document/chunking';
 import {
@@ -33,8 +43,12 @@ import { PROMPT_VERSIONS } from './server/ai/prompts';
 import { runFullDocumentAnalysis, runGroundedQa } from './server/ai/analyzer';
 import {
   clearChatHistory,
+  createUserRecord,
   deleteDocumentCascade,
   findDuplicateByHash,
+  findUserByEmail,
+  findUserById,
+  findUserByPhone,
   getAllDeadlinesForSession,
   getAllObligationsForSession,
   getAllRisksForSession,
@@ -51,9 +65,13 @@ import {
   listDocuments,
   logActivity,
   recordReportExport,
+  revokeOtherAuthSessions,
   saveAnalysis,
   saveChatMessage,
   savePagesClausesChunksVectors,
+  updateUserLastLogin,
+  updateUserPassword,
+  updateUserProfile,
   upsertDocument,
 } from './server/db/database';
 import { ensureSampleDocument } from './server/db/seed';
@@ -76,15 +94,8 @@ getDb();
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '2mb' }));
-
-// Attach safe session isolation key
-app.use((req, _res, next) => {
-  (req as express.Request & { sessionId: string }).sessionId = resolveSessionId(
-    req.headers['x-session-id']
-  );
-  next();
-});
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -92,7 +103,15 @@ const upload = multer({
 });
 
 function getSession(req: express.Request): string {
-  return (req as express.Request & { sessionId?: string }).sessionId || 'default-workspace';
+  const userId = (req as express.Request & { sessionId?: string }).sessionId;
+  if (!userId) {
+    throw new Error('Authenticated workspace session missing.');
+  }
+  return userId;
+}
+
+function getAuthTokenHash(req: express.Request): string {
+  return (req as express.Request & { authTokenHash?: string }).authTokenHash || '';
 }
 
 function makeInitialStages(): PipelineStage[] {
@@ -118,6 +137,170 @@ function setStage(
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'LegalEase AI' });
+});
+
+// ============================================================
+// Public Authentication Routes (Email or Phone Number)
+// ============================================================
+
+const SignupSchema = z.object({
+  fullName: z.string().trim().min(2, 'Please enter your full name.').max(100),
+  email: z.string().optional().nullable(),
+  phone: z.string().optional().nullable(),
+  organization: z.string().trim().max(120).optional().nullable(),
+  password: z.string().min(8, 'Password must be at least 8 characters long.').max(128),
+});
+
+const LoginSchema = z.object({
+  identifier: z.string().trim().min(3, 'Enter your email address or phone number.').max(254),
+  password: z.string().min(1, 'Enter your password.').max(128),
+});
+
+const ProfileSchema = z.object({
+  fullName: z.string().trim().min(2, 'Please enter your full name.').max(100),
+  organization: z.string().trim().max(120).optional().nullable(),
+  email: z.string().optional().nullable(),
+  phone: z.string().optional().nullable(),
+});
+
+const ChangePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Enter your current password.').max(128),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters long.').max(128),
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const resolved = resolveAuthenticatedUser(req);
+  if (!resolved) {
+    res.json({ authenticated: false, user: null });
+    return;
+  }
+  res.json({ authenticated: true, user: resolved.user });
+});
+
+app.post('/api/auth/signup', (req, res) => {
+  if (!checkAuthRateLimit(req, 'signup')) {
+    res.status(429).json({ error: 'Too many signup attempts. Please wait a few minutes and try again.' });
+    return;
+  }
+  const parsed = SignupSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid signup details.' });
+    return;
+  }
+
+  const rawEmail = (parsed.data.email || '').trim();
+  const rawPhone = (parsed.data.phone || '').trim();
+  const email = rawEmail ? normalizeEmail(rawEmail) : null;
+  const phone = rawPhone ? normalizePhone(rawPhone) : null;
+
+  if (rawEmail && !email) {
+    res.status(400).json({ error: 'Please enter a valid email address.' });
+    return;
+  }
+  if (rawPhone && !phone) {
+    res.status(400).json({ error: 'Please enter a valid phone number (7–15 digits, optional + country code).' });
+    return;
+  }
+  if (!email && !phone) {
+    res.status(400).json({ error: 'Provide either an email address or a phone number to create an account.' });
+    return;
+  }
+
+  if (email && findUserByEmail(email)) {
+    res.status(409).json({ error: 'An account with this email address already exists. Please sign in.' });
+    return;
+  }
+  if (phone && findUserByPhone(phone)) {
+    res.status(409).json({ error: 'An account with this phone number already exists. Please sign in.' });
+    return;
+  }
+
+  try {
+    const userId = `usr-${crypto.randomUUID().slice(0, 12)}`;
+    const passwordHash = hashPassword(parsed.data.password);
+    const user = createUserRecord({
+      id: userId,
+      fullName: parsed.data.fullName,
+      email,
+      phone,
+      organization: parsed.data.organization?.trim() || null,
+      passwordHash,
+      role: 'member',
+    });
+
+    // Seed starter sample document inside the new user's isolated workspace
+    ensureSampleDocument(user.id);
+    logActivity(user.id, null, 'Account created', `Registered workspace for ${user.fullName}.`);
+
+    const token = issueSessionForUser(req, res, user.id);
+    res.status(201).json({ token, user });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('UNIQUE')) {
+      res.status(409).json({ error: 'That email address or phone number is already registered.' });
+      return;
+    }
+    res.status(500).json({ error: 'Unable to create your account right now. Please try again.' });
+  }
+});
+
+app.post('/api/auth/login', (req, res) => {
+  if (!checkAuthRateLimit(req, 'login')) {
+    res.status(429).json({ error: 'Too many sign-in attempts. Please wait a few minutes and try again.' });
+    return;
+  }
+  const parsed = LoginSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter your credentials.' });
+    return;
+  }
+
+  const rawId = parsed.data.identifier.trim();
+  const isEmail = rawId.includes('@');
+  const userRow = isEmail
+    ? (() => {
+        const email = normalizeEmail(rawId);
+        return email ? findUserByEmail(email) : null;
+      })()
+    : (() => {
+        const phone = normalizePhone(rawId);
+        if (phone) {
+          const direct = findUserByPhone(phone);
+          if (direct) return direct;
+          // Match with or without leading '+'
+          const alt = phone.startsWith('+') ? phone.slice(1) : `+${phone}`;
+          return findUserByPhone(alt);
+        }
+        return null;
+      })();
+
+  if (!userRow || !verifyPassword(parsed.data.password, userRow.passwordHash)) {
+    res.status(401).json({ error: 'Invalid email/phone or password.' });
+    return;
+  }
+
+  updateUserLastLogin(userRow.id);
+  ensureSampleDocument(userRow.id);
+  const token = issueSessionForUser(req, res, userRow.id);
+  const fresh = findUserById(userRow.id);
+  res.json({
+    token,
+    user: {
+      id: userRow.id,
+      fullName: userRow.fullName,
+      email: userRow.email,
+      phone: userRow.phone,
+      organization: userRow.organization,
+      role: userRow.role,
+      createdAt: userRow.createdAt,
+      lastLoginAt: fresh?.lastLoginAt || new Date().toISOString(),
+    },
+  });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  destroyRequestSession(req, res);
+  res.json({ ok: true });
 });
 
 const SAMPLE_FILES: Record<string, { mime: string; label: string }> = {
@@ -154,6 +337,73 @@ app.get('/api/sample-documents/:filename', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Length', String(buffer.length));
   res.send(buffer);
+});
+
+// Enforce authenticated sessions on all workspace & account routes below
+app.use('/api', requireAuth);
+
+app.post('/api/auth/profile', (req, res) => {
+  const userId = getSession(req);
+  const parsed = ProfileSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile details.' });
+    return;
+  }
+  const rawEmail = (parsed.data.email || '').trim();
+  const rawPhone = (parsed.data.phone || '').trim();
+  const email = rawEmail ? normalizeEmail(rawEmail) : null;
+  const phone = rawPhone ? normalizePhone(rawPhone) : null;
+
+  if (rawEmail && !email) {
+    res.status(400).json({ error: 'Please enter a valid email address.' });
+    return;
+  }
+  if (rawPhone && !phone) {
+    res.status(400).json({ error: 'Please enter a valid phone number.' });
+    return;
+  }
+  if (!email && !phone) {
+    res.status(400).json({ error: 'Keep at least an email address or phone number on your account.' });
+    return;
+  }
+  const existingEmail = email ? findUserByEmail(email) : null;
+  if (existingEmail && existingEmail.id !== userId) {
+    res.status(409).json({ error: 'Another account already uses this email address.' });
+    return;
+  }
+  const existingPhone = phone ? findUserByPhone(phone) : null;
+  if (existingPhone && existingPhone.id !== userId) {
+    res.status(409).json({ error: 'Another account already uses this phone number.' });
+    return;
+  }
+  const updated = updateUserProfile(userId, {
+    fullName: parsed.data.fullName,
+    organization: parsed.data.organization?.trim() || null,
+    email,
+    phone,
+  });
+  res.json({ user: updated });
+});
+
+app.post('/api/auth/change-password', (req, res) => {
+  const userId = getSession(req);
+  const parsed = ChangePasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password details.' });
+    return;
+  }
+  const userRow = findUserById(userId);
+  if (!userRow || !verifyPassword(parsed.data.currentPassword, userRow.passwordHash)) {
+    res.status(400).json({ error: 'Current password is incorrect.' });
+    return;
+  }
+  updateUserPassword(userId, hashPassword(parsed.data.newPassword));
+  const keepHash = getAuthTokenHash(req);
+  if (keepHash) {
+    revokeOtherAuthSessions(userId, keepHash);
+  }
+  logActivity(userId, null, 'Password updated', 'Changed account password and revoked other sessions.');
+  res.json({ ok: true });
 });
 
 async function ingestUploadedBuffer(params: {

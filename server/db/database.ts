@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { DB_PATH, ensureDataDirs } from '../config';
 import type {
   ActivityEntry,
+  AuthUser,
   ChatMessage,
   DashboardMetrics,
   DeadlineItem,
@@ -188,6 +189,32 @@ function initSchema(db: DatabaseSync): void {
       created_at TEXT NOT NULL,
       FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      full_name TEXT NOT NULL,
+      email TEXT UNIQUE,
+      phone TEXT UNIQUE,
+      organization TEXT,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member',
+      created_at TEXT NOT NULL,
+      last_login_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+    CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
+
+    CREATE TABLE IF NOT EXISTS auth_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      user_agent TEXT,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
   `);
 }
 
@@ -798,3 +825,175 @@ export function getStorageStats(sessionId: string): {
     storageSizeBytes: docs.reduce((s, d) => s + d.sizeBytes, 0) + dbSize,
   };
 }
+
+// ============================================================
+// Enterprise User Accounts & Persistent Auth Sessions
+// ============================================================
+
+export interface UserDbRow extends AuthUser {
+  passwordHash: string;
+}
+
+function mapUserRow(row: Record<string, unknown>): UserDbRow {
+  return {
+    id: String(row.id),
+    fullName: String(row.full_name),
+    email: row.email ? String(row.email) : null,
+    phone: row.phone ? String(row.phone) : null,
+    organization: row.organization ? String(row.organization) : null,
+    passwordHash: String(row.password_hash),
+    role: row.role === 'admin' ? 'admin' : 'member',
+    createdAt: String(row.created_at),
+    lastLoginAt: row.last_login_at ? String(row.last_login_at) : null,
+  };
+}
+
+export function toPublicUser(row: UserDbRow): AuthUser {
+  return {
+    id: row.id,
+    fullName: row.fullName,
+    email: row.email,
+    phone: row.phone,
+    organization: row.organization,
+    role: row.role,
+    createdAt: row.createdAt,
+    lastLoginAt: row.lastLoginAt,
+  };
+}
+
+export function createUserRecord(params: {
+  id: string;
+  fullName: string;
+  email: string | null;
+  phone: string | null;
+  organization: string | null;
+  passwordHash: string;
+  role?: 'member' | 'admin';
+}): AuthUser {
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO users (id, full_name, email, phone, organization, password_hash, role, created_at, last_login_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    params.id,
+    params.fullName,
+    params.email,
+    params.phone,
+    params.organization,
+    params.passwordHash,
+    params.role || 'member',
+    now,
+    now
+  );
+  return {
+    id: params.id,
+    fullName: params.fullName,
+    email: params.email,
+    phone: params.phone,
+    organization: params.organization,
+    role: params.role || 'member',
+    createdAt: now,
+    lastLoginAt: now,
+  };
+}
+
+export function findUserByEmail(email: string): UserDbRow | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM users WHERE email = ? LIMIT 1')
+    .get(email) as Record<string, unknown> | undefined;
+  return row ? mapUserRow(row) : null;
+}
+
+export function findUserByPhone(phone: string): UserDbRow | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM users WHERE phone = ? LIMIT 1')
+    .get(phone) as Record<string, unknown> | undefined;
+  return row ? mapUserRow(row) : null;
+}
+
+export function findUserById(userId: string): UserDbRow | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM users WHERE id = ? LIMIT 1')
+    .get(userId) as Record<string, unknown> | undefined;
+  return row ? mapUserRow(row) : null;
+}
+
+export function updateUserLastLogin(userId: string): void {
+  const db = getDb();
+  db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(
+    new Date().toISOString(),
+    userId
+  );
+}
+
+export function updateUserProfile(
+  userId: string,
+  updates: {
+    fullName: string;
+    organization: string | null;
+    email: string | null;
+    phone: string | null;
+  }
+): AuthUser {
+  const db = getDb();
+  db.prepare(
+    'UPDATE users SET full_name = ?, organization = ?, email = ?, phone = ? WHERE id = ?'
+  ).run(updates.fullName, updates.organization, updates.email, updates.phone, userId);
+  const updated = findUserById(userId);
+  if (!updated) throw new Error('User not found.');
+  return toPublicUser(updated);
+}
+
+export function updateUserPassword(userId: string, newPasswordHash: string): void {
+  const db = getDb();
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newPasswordHash, userId);
+}
+
+export function createAuthSession(params: {
+  tokenHash: string;
+  userId: string;
+  userAgent: string | null;
+  expiresAt: string;
+}): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+  // Prune expired sessions lazily
+  db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(now);
+  db.prepare(`
+    INSERT INTO auth_sessions (token_hash, user_id, user_agent, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(params.tokenHash, params.userId, params.userAgent, now, params.expiresAt);
+}
+
+export function getAuthSessionUser(tokenHash: string): AuthUser | null {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const row = db
+    .prepare(`
+      SELECT u.*
+      FROM auth_sessions s
+      JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ? AND s.expires_at > ?
+      LIMIT 1
+    `)
+    .get(tokenHash, now) as Record<string, unknown> | undefined;
+  return row ? toPublicUser(mapUserRow(row)) : null;
+}
+
+export function deleteAuthSession(tokenHash: string): void {
+  const db = getDb();
+  db.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').run(tokenHash);
+}
+
+export function revokeOtherAuthSessions(userId: string, keepTokenHash: string): void {
+  const db = getDb();
+  db.prepare('DELETE FROM auth_sessions WHERE user_id = ? AND token_hash != ?').run(
+    userId,
+    keepTokenHash
+  );
+}
+

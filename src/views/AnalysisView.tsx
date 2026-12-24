@@ -89,7 +89,7 @@ export function AnalysisView({
       {/* Header bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-50">
+          <h1 className="font-editorial text-2xl sm:text-[1.8rem] font-normal tracking-tight text-slate-50">
             Document Analysis
           </h1>
           <p className="mt-1 text-sm text-slate-400">
@@ -180,7 +180,7 @@ export function AnalysisView({
               {activeClause ? (
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-                    <span className="font-mono text-cyan-300">{activeClause.sourceLabel}</span>
+                    <span className="font-mono text-sky-300">{activeClause.sourceLabel}</span>
                     <span>Extracted source text</span>
                   </div>
                   <h3 className="mt-1.5 text-sm font-semibold text-slate-100">
@@ -366,7 +366,7 @@ export function AnalysisView({
                         <button
                           type="button"
                           onClick={() => setActiveClauseId(ce.clauseId)}
-                          className="font-mono text-[11px] text-cyan-300 hover:text-cyan-200"
+                          className="font-mono text-[11px] text-sky-300 hover:text-sky-200"
                         >
                           {ce.sourceLabel}
                         </button>
@@ -413,10 +413,10 @@ export function AnalysisView({
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                            <BookOpen className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
+                            <BookOpen className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
                             {g.term}
                           </h3>
-                          <span className="font-mono text-[11px] text-cyan-300">{g.sourceLabel}</span>
+                          <span className="font-mono text-[11px] text-sky-300">{g.sourceLabel}</span>
                         </div>
                         <p className="text-xs text-slate-400">
                           <span className="font-medium text-slate-300">General definition: </span>
@@ -452,7 +452,7 @@ export function AnalysisView({
                           >
                             {q.priority} priority
                           </span>
-                          <span className="font-mono text-cyan-300">{q.sourceLabel}</span>
+                          <span className="font-mono text-sky-300">{q.sourceLabel}</span>
                         </div>
                         <h3 className="flex items-start gap-2 text-xs font-semibold text-slate-100 leading-relaxed">
                           <HelpCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-sky-300" aria-hidden="true" />

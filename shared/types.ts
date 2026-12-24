@@ -1,3 +1,14 @@
+export interface AuthUser {
+  id: string;
+  fullName: string;
+  email: string | null;
+  phone: string | null;
+  organization: string | null;
+  role: 'member' | 'admin';
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
 export type DocumentFormat = 'pdf' | 'docx' | 'txt';
 
 export type PipelineStageKey =

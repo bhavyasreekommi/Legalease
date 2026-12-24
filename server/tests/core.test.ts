@@ -8,6 +8,12 @@ import {
   wrapUntrustedDocumentContent,
 } from '../security';
 import { FullAnalysisSchema } from '../ai/analyzer';
+import {
+  hashPassword,
+  normalizeEmail,
+  normalizePhone,
+  verifyPassword,
+} from '../auth';
 import { buildChunksFromClauses, preprocessText, segmentClauses } from '../document/chunking';
 import { verifyCitations, verifyQuoteExists } from '../rag/citations';
 import {
@@ -280,4 +286,20 @@ test('FullAnalysisSchema coerces boolean uncertaintyFlag, null fields, and enum 
   const safeMsg = toSafeErrorMessage(new Error('[{"expected":"string","code":"invalid_type","path":["clauseExplanations",0,"uncertaintyFlag"],"message":"Invalid input"}]'));
   assert.ok(!safeMsg.includes('invalid_type'));
   assert.ok(safeMsg.includes('expected structure'));
+});
+
+test('auth helpers hash passwords with per-user salts and normalize email/phone identifiers', () => {
+  const h1 = hashPassword('MySecurePass99!');
+  const h2 = hashPassword('MySecurePass99!');
+  assert.ok(h1.startsWith('scrypt:'));
+  assert.notEqual(h1, h2, 'salts must be unique per password');
+  assert.equal(verifyPassword('MySecurePass99!', h1), true);
+  assert.equal(verifyPassword('WrongPass', h1), false);
+
+  assert.equal(normalizeEmail('  User@Example.COM '), 'user@example.com');
+  assert.equal(normalizeEmail('not-an-email'), null);
+
+  assert.equal(normalizePhone('+1 (555) 234-5678'), '+15552345678');
+  assert.equal(normalizePhone('98765 43210'), '9876543210');
+  assert.equal(normalizePhone('123'), null);
 });

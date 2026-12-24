@@ -37,7 +37,7 @@ export function DeadlinesView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-50">
+          <h1 className="font-editorial text-2xl sm:text-[1.8rem] font-normal tracking-tight text-slate-50">
             Deadlines & Time Conditions
           </h1>
           <p className="mt-1 text-sm text-slate-400">
@@ -88,7 +88,7 @@ export function DeadlinesView({
                     <p className="text-xs font-semibold text-slate-100">{d.event}</p>
                     <p className="text-xs text-slate-300">{d.dateOrDuration}</p>
                     <p className="text-[11px] text-slate-400">
-                      {d.responsibleParty} · <span className="font-mono text-cyan-300">{d.sourceLabel}</span>
+                      {d.responsibleParty} · <span className="font-mono text-sky-300">{d.sourceLabel}</span>
                     </p>
                   </div>
                 </li>
@@ -101,7 +101,7 @@ export function DeadlinesView({
         <section className="glass-panel rounded-2xl overflow-hidden">
           <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800/70">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <Clock className="h-4 w-4 text-violet-300" aria-hidden="true" />
+              <Clock className="h-4 w-4 text-amber-300" aria-hidden="true" />
               Relative & trigger-based windows ({relativeDurations.length})
             </h2>
           </div>
@@ -116,7 +116,7 @@ export function DeadlinesView({
                 <li key={d.id} className="px-5 py-4 space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-semibold text-slate-100">{d.event}</p>
-                    <span className="font-mono text-[11px] text-cyan-300">{d.sourceLabel}</span>
+                    <span className="font-mono text-[11px] text-sky-300">{d.sourceLabel}</span>
                   </div>
                   <p className="text-xs text-slate-300">{d.dateOrDuration}</p>
                   <p className="text-[11px] text-slate-400">

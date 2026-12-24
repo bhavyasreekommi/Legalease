@@ -3,7 +3,7 @@ import express from "express";
 import multer from "multer";
 import fs3 from "node:fs";
 import path3 from "node:path";
-import crypto3 from "node:crypto";
+import crypto4 from "node:crypto";
 import { createServer as createViteServer } from "vite";
 import { z as z2 } from "zod";
 
@@ -179,10 +179,1008 @@ function toSafeErrorMessage(err) {
   }
   return raw.replace(/AIza[0-9A-Za-z_-]{20,}/g, "[REDACTED_KEY]").replace(/sk-[0-9A-Za-z_-]{16,}/g, "[REDACTED_KEY]").replace(/Bearer\s+[0-9A-Za-z._-]+/gi, "Bearer [REDACTED]").slice(0, 400);
 }
-function resolveSessionId(rawHeader) {
-  if (typeof rawHeader !== "string") return "default-workspace";
-  const cleaned = rawHeader.trim().replace(/[^a-zA-Z0-9_-]/g, "");
-  return cleaned.length >= 4 && cleaned.length <= 64 ? cleaned : "default-workspace";
+
+// server/auth.ts
+import crypto2 from "node:crypto";
+
+// server/db/database.ts
+import { DatabaseSync } from "node:sqlite";
+import fs2 from "node:fs";
+var dbInstance = null;
+function getDb() {
+  if (dbInstance) return dbInstance;
+  ensureDataDirs();
+  dbInstance = new DatabaseSync(DB_PATH);
+  dbInstance.exec("PRAGMA journal_mode = WAL;");
+  dbInstance.exec("PRAGMA foreign_keys = ON;");
+  initSchema(dbInstance);
+  return dbInstance;
+}
+function initSchema(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS documents (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      format TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      sha256 TEXT NOT NULL,
+      page_count INTEGER,
+      clause_count INTEGER NOT NULL DEFAULT 0,
+      chunk_count INTEGER NOT NULL DEFAULT 0,
+      ocr_pages_count INTEGER NOT NULL DEFAULT 0,
+      ocr_used INTEGER NOT NULL DEFAULT 0,
+      embedding_model TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'processing',
+      error_message TEXT,
+      document_type TEXT,
+      is_sample INTEGER NOT NULL DEFAULT 0,
+      processing_ms INTEGER NOT NULL DEFAULT 0,
+      stages_json TEXT NOT NULL DEFAULT '[]',
+      stored_file_path TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_docs_session ON documents(session_id);
+    CREATE INDEX IF NOT EXISTS idx_docs_sha ON documents(session_id, sha256);
+
+    CREATE TABLE IF NOT EXISTS pages (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      page_number INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      ocr_used INTEGER NOT NULL DEFAULT 0,
+      char_count INTEGER NOT NULL DEFAULT 0,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS clauses (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      clause_index INTEGER NOT NULL,
+      clause_number TEXT NOT NULL,
+      section_heading TEXT NOT NULL,
+      page_number INTEGER,
+      original_text TEXT NOT NULL,
+      source_label TEXT NOT NULL,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS chunks (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      clause_id TEXT NOT NULL,
+      chunk_index INTEGER NOT NULL,
+      clause_number TEXT NOT NULL,
+      section_heading TEXT NOT NULL,
+      page_number INTEGER,
+      source_label TEXT NOT NULL,
+      text TEXT NOT NULL,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS vectors (
+      chunk_id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      model TEXT NOT NULL,
+      values_json TEXT NOT NULL,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS analyses (
+      document_id TEXT PRIMARY KEY,
+      analysis_json TEXT NOT NULL,
+      generated_at TEXT NOT NULL,
+      provider_used TEXT NOT NULL,
+      model_used TEXT NOT NULL,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS obligations (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      party TEXT NOT NULL,
+      category TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      deadline_ref TEXT,
+      clause_ref TEXT NOT NULL,
+      source_label TEXT NOT NULL,
+      verified INTEGER NOT NULL DEFAULT 1,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS deadlines (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      event TEXT NOT NULL,
+      date_or_duration TEXT NOT NULL,
+      iso_date TEXT,
+      deadline_type TEXT NOT NULL,
+      responsible_party TEXT NOT NULL,
+      clause_ref TEXT NOT NULL,
+      source_label TEXT NOT NULL,
+      verified INTEGER NOT NULL DEFAULT 1,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS risks (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      original_clause TEXT NOT NULL,
+      plain_explanation TEXT NOT NULL,
+      why_it_matters TEXT NOT NULL,
+      practical_implications TEXT NOT NULL,
+      clause_ref TEXT NOT NULL,
+      page_number INTEGER,
+      source_label TEXT NOT NULL,
+      verified INTEGER NOT NULL DEFAULT 1,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      citations_json TEXT NOT NULL DEFAULT '[]',
+      insufficient_evidence INTEGER NOT NULL DEFAULT 0,
+      conflicting_clauses_note TEXT,
+      model_used TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS activity_log (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      document_id TEXT,
+      action TEXT NOT NULL,
+      detail TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS reports_history (
+      id TEXT PRIMARY KEY,
+      document_id TEXT NOT NULL,
+      format TEXT NOT NULL,
+      sections_json TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      full_name TEXT NOT NULL,
+      email TEXT UNIQUE,
+      phone TEXT UNIQUE,
+      organization TEXT,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member',
+      created_at TEXT NOT NULL,
+      last_login_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+    CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
+
+    CREATE TABLE IF NOT EXISTS auth_sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      user_agent TEXT,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
+  `);
+}
+function mapDocRow(row) {
+  return {
+    id: String(row.id),
+    sessionId: String(row.session_id),
+    filename: String(row.filename),
+    displayName: String(row.display_name),
+    format: String(row.format),
+    sizeBytes: Number(row.size_bytes),
+    sha256: String(row.sha256),
+    pageCount: row.page_count === null || row.page_count === void 0 ? null : Number(row.page_count),
+    clauseCount: Number(row.clause_count),
+    chunkCount: Number(row.chunk_count),
+    ocrPagesCount: Number(row.ocr_pages_count),
+    ocrUsed: Boolean(row.ocr_used),
+    embeddingModel: String(row.embedding_model || ""),
+    status: String(row.status),
+    errorMessage: row.error_message ? String(row.error_message) : null,
+    documentType: row.document_type ? String(row.document_type) : null,
+    isSample: Boolean(row.is_sample),
+    processingMs: Number(row.processing_ms || 0),
+    stages: safeParseJson(String(row.stages_json || "[]"), []),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at)
+  };
+}
+function safeParseJson(raw, fallback) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+function upsertDocument(doc, storedFilePath = null) {
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO documents (
+      id, session_id, filename, display_name, format, size_bytes, sha256,
+      page_count, clause_count, chunk_count, ocr_pages_count, ocr_used,
+      embedding_model, status, error_message, document_type, is_sample,
+      processing_ms, stages_json, stored_file_path, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      display_name=excluded.display_name,
+      page_count=excluded.page_count,
+      clause_count=excluded.clause_count,
+      chunk_count=excluded.chunk_count,
+      ocr_pages_count=excluded.ocr_pages_count,
+      ocr_used=excluded.ocr_used,
+      embedding_model=excluded.embedding_model,
+      status=excluded.status,
+      error_message=excluded.error_message,
+      document_type=excluded.document_type,
+      processing_ms=excluded.processing_ms,
+      stages_json=excluded.stages_json,
+      stored_file_path=COALESCE(excluded.stored_file_path, documents.stored_file_path),
+      updated_at=excluded.updated_at
+  `).run(
+    doc.id,
+    doc.sessionId,
+    doc.filename,
+    doc.displayName,
+    doc.format,
+    doc.sizeBytes,
+    doc.sha256,
+    doc.pageCount,
+    doc.clauseCount,
+    doc.chunkCount,
+    doc.ocrPagesCount,
+    doc.ocrUsed ? 1 : 0,
+    doc.embeddingModel,
+    doc.status,
+    doc.errorMessage,
+    doc.documentType,
+    doc.isSample ? 1 : 0,
+    doc.processingMs,
+    JSON.stringify(doc.stages),
+    storedFilePath,
+    doc.createdAt,
+    doc.updatedAt
+  );
+}
+function listDocuments(sessionId) {
+  const db = getDb();
+  const rows = db.prepare("SELECT * FROM documents WHERE session_id = ? ORDER BY created_at DESC").all(sessionId);
+  return rows.map(mapDocRow);
+}
+function getDocumentById(sessionId, id) {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM documents WHERE id = ? AND session_id = ?").get(id, sessionId);
+  return row ? mapDocRow(row) : null;
+}
+function findDuplicateByHash(sessionId, sha256) {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM documents WHERE session_id = ? AND sha256 = ? AND status = ? LIMIT 1").get(sessionId, sha256, "ready");
+  return row ? mapDocRow(row) : null;
+}
+function deleteDocumentCascade(sessionId, id) {
+  const db = getDb();
+  const row = db.prepare("SELECT stored_file_path, display_name FROM documents WHERE id = ? AND session_id = ?").get(id, sessionId);
+  if (!row) return false;
+  if (row.stored_file_path && fs2.existsSync(row.stored_file_path)) {
+    try {
+      fs2.unlinkSync(row.stored_file_path);
+    } catch {
+    }
+  }
+  db.prepare("DELETE FROM documents WHERE id = ? AND session_id = ?").run(id, sessionId);
+  logActivity(sessionId, null, "Document deleted", `Removed "${row.display_name || id}" and its vectors, clauses, and analysis.`);
+  return true;
+}
+function savePagesClausesChunksVectors(documentId, pages, clauses, chunks, vectors) {
+  const db = getDb();
+  db.exec("BEGIN TRANSACTION;");
+  try {
+    db.prepare("DELETE FROM pages WHERE document_id = ?").run(documentId);
+    db.prepare("DELETE FROM clauses WHERE document_id = ?").run(documentId);
+    db.prepare("DELETE FROM chunks WHERE document_id = ?").run(documentId);
+    db.prepare("DELETE FROM vectors WHERE document_id = ?").run(documentId);
+    const insPage = db.prepare(
+      "INSERT INTO pages (id, document_id, page_number, text, ocr_used, char_count) VALUES (?, ?, ?, ?, ?, ?)"
+    );
+    for (const p of pages) {
+      insPage.run(p.id, documentId, p.pageNumber, p.text, p.ocrUsed ? 1 : 0, p.charCount);
+    }
+    const insClause = db.prepare(
+      "INSERT INTO clauses (id, document_id, clause_index, clause_number, section_heading, page_number, original_text, source_label) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    for (const c of clauses) {
+      insClause.run(
+        c.id,
+        documentId,
+        c.clauseIndex,
+        c.clauseNumber,
+        c.sectionHeading,
+        c.pageNumber,
+        c.originalText,
+        c.sourceLabel
+      );
+    }
+    const insChunk = db.prepare(
+      "INSERT INTO chunks (id, document_id, clause_id, chunk_index, clause_number, section_heading, page_number, source_label, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    for (const ch of chunks) {
+      insChunk.run(
+        ch.id,
+        documentId,
+        ch.clauseId,
+        ch.chunkIndex,
+        ch.clauseNumber,
+        ch.sectionHeading,
+        ch.pageNumber,
+        ch.sourceLabel,
+        ch.text
+      );
+    }
+    const insVec = db.prepare(
+      "INSERT INTO vectors (chunk_id, document_id, model, values_json) VALUES (?, ?, ?, ?)"
+    );
+    for (const v of vectors) {
+      insVec.run(v.chunkId, documentId, v.model, JSON.stringify(v.values));
+    }
+    db.exec("COMMIT;");
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
+  }
+}
+function getPages(documentId) {
+  const db = getDb();
+  const rows = db.prepare("SELECT * FROM pages WHERE document_id = ? ORDER BY page_number ASC").all(documentId);
+  return rows.map((r) => ({
+    id: String(r.id),
+    documentId: String(r.document_id),
+    pageNumber: Number(r.page_number),
+    text: String(r.text),
+    ocrUsed: Boolean(r.ocr_used),
+    charCount: Number(r.char_count)
+  }));
+}
+function getClauses(documentId) {
+  const db = getDb();
+  const rows = db.prepare("SELECT * FROM clauses WHERE document_id = ? ORDER BY clause_index ASC").all(documentId);
+  return rows.map((r) => ({
+    id: String(r.id),
+    documentId: String(r.document_id),
+    clauseIndex: Number(r.clause_index),
+    clauseNumber: String(r.clause_number),
+    sectionHeading: String(r.section_heading),
+    pageNumber: r.page_number === null ? null : Number(r.page_number),
+    originalText: String(r.original_text),
+    sourceLabel: String(r.source_label)
+  }));
+}
+function getChunks(documentId) {
+  const db = getDb();
+  const rows = db.prepare("SELECT * FROM chunks WHERE document_id = ? ORDER BY chunk_index ASC").all(documentId);
+  return rows.map((r) => ({
+    id: String(r.id),
+    documentId: String(r.document_id),
+    clauseId: String(r.clause_id),
+    chunkIndex: Number(r.chunk_index),
+    clauseNumber: String(r.clause_number),
+    sectionHeading: String(r.section_heading),
+    pageNumber: r.page_number === null ? null : Number(r.page_number),
+    sourceLabel: String(r.source_label),
+    text: String(r.text)
+  }));
+}
+function getVectors(documentId) {
+  const db = getDb();
+  const rows = db.prepare("SELECT chunk_id, document_id, model, values_json FROM vectors WHERE document_id = ?").all(documentId);
+  return rows.map((r) => ({
+    chunkId: String(r.chunk_id),
+    documentId: String(r.document_id),
+    model: String(r.model),
+    values: safeParseJson(String(r.values_json), [])
+  }));
+}
+function saveAnalysis(analysis) {
+  const db = getDb();
+  db.exec("BEGIN TRANSACTION;");
+  try {
+    db.prepare(`
+      INSERT INTO analyses (document_id, analysis_json, generated_at, provider_used, model_used)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(document_id) DO UPDATE SET
+        analysis_json=excluded.analysis_json,
+        generated_at=excluded.generated_at,
+        provider_used=excluded.provider_used,
+        model_used=excluded.model_used
+    `).run(
+      analysis.documentId,
+      JSON.stringify(analysis),
+      analysis.generatedAt,
+      analysis.providerUsed,
+      analysis.modelUsed
+    );
+    db.prepare("DELETE FROM obligations WHERE document_id = ?").run(analysis.documentId);
+    const insOb = db.prepare(
+      "INSERT INTO obligations (id, document_id, party, category, title, description, deadline_ref, clause_ref, source_label, verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    for (const o of analysis.obligations) {
+      insOb.run(
+        o.id,
+        analysis.documentId,
+        o.party,
+        o.category,
+        o.title,
+        o.description,
+        o.deadlineRef,
+        o.clauseRef,
+        o.sourceLabel,
+        o.verified ? 1 : 0
+      );
+    }
+    db.prepare("DELETE FROM deadlines WHERE document_id = ?").run(analysis.documentId);
+    const insDl = db.prepare(
+      "INSERT INTO deadlines (id, document_id, event, date_or_duration, iso_date, deadline_type, responsible_party, clause_ref, source_label, verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    for (const d of analysis.deadlines) {
+      insDl.run(
+        d.id,
+        analysis.documentId,
+        d.event,
+        d.dateOrDuration,
+        d.isoDate,
+        d.deadlineType,
+        d.responsibleParty,
+        d.clauseRef,
+        d.sourceLabel,
+        d.verified ? 1 : 0
+      );
+    }
+    db.prepare("DELETE FROM risks WHERE document_id = ?").run(analysis.documentId);
+    const insRisk = db.prepare(
+      "INSERT INTO risks (id, document_id, title, category, severity, original_clause, plain_explanation, why_it_matters, practical_implications, clause_ref, page_number, source_label, verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    for (const r of analysis.risks) {
+      insRisk.run(
+        r.id,
+        analysis.documentId,
+        r.title,
+        r.category,
+        r.severity,
+        r.originalClause,
+        r.plainExplanation,
+        r.whyItMatters,
+        r.practicalImplications,
+        r.clauseRef,
+        r.pageNumber,
+        r.sourceLabel,
+        r.verified ? 1 : 0
+      );
+    }
+    db.prepare("UPDATE documents SET document_type = ?, updated_at = ? WHERE id = ?").run(
+      analysis.summary.documentType,
+      analysis.generatedAt,
+      analysis.documentId
+    );
+    db.exec("COMMIT;");
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
+  }
+}
+function getAnalysis(documentId) {
+  const db = getDb();
+  const row = db.prepare("SELECT analysis_json FROM analyses WHERE document_id = ?").get(documentId);
+  if (!row?.analysis_json) return null;
+  return safeParseJson(row.analysis_json, null);
+}
+function getAllRisksForSession(sessionId) {
+  const db = getDb();
+  const rows = db.prepare(`
+      SELECT r.*, d.display_name AS document_name
+      FROM risks r
+      JOIN documents d ON d.id = r.document_id
+      WHERE d.session_id = ?
+      ORDER BY CASE r.severity
+        WHEN 'High' THEN 1
+        WHEN 'Medium' THEN 2
+        WHEN 'Low' THEN 3
+        ELSE 4 END, r.id ASC
+    `).all(sessionId);
+  return rows.map((r) => ({
+    id: String(r.id),
+    documentId: String(r.document_id),
+    documentName: String(r.document_name),
+    title: String(r.title),
+    category: String(r.category),
+    severity: String(r.severity),
+    originalClause: String(r.original_clause),
+    plainExplanation: String(r.plain_explanation),
+    whyItMatters: String(r.why_it_matters),
+    practicalImplications: String(r.practical_implications),
+    clauseRef: String(r.clause_ref),
+    pageNumber: r.page_number === null ? null : Number(r.page_number),
+    sourceLabel: String(r.source_label),
+    verified: Boolean(r.verified)
+  }));
+}
+function getAllObligationsForSession(sessionId) {
+  const db = getDb();
+  const rows = db.prepare(`
+      SELECT o.*, d.display_name AS document_name
+      FROM obligations o
+      JOIN documents d ON d.id = o.document_id
+      WHERE d.session_id = ?
+      ORDER BY o.party ASC, o.category ASC
+    `).all(sessionId);
+  return rows.map((r) => ({
+    id: String(r.id),
+    documentId: String(r.document_id),
+    documentName: String(r.document_name),
+    party: String(r.party),
+    category: String(r.category),
+    title: String(r.title),
+    description: String(r.description),
+    deadlineRef: r.deadline_ref ? String(r.deadline_ref) : null,
+    clauseRef: String(r.clause_ref),
+    sourceLabel: String(r.source_label),
+    verified: Boolean(r.verified)
+  }));
+}
+function getAllDeadlinesForSession(sessionId) {
+  const db = getDb();
+  const rows = db.prepare(`
+      SELECT dl.*, d.display_name AS document_name
+      FROM deadlines dl
+      JOIN documents d ON d.id = dl.document_id
+      WHERE d.session_id = ?
+      ORDER BY CASE WHEN dl.iso_date IS NULL THEN 1 ELSE 0 END, dl.iso_date ASC
+    `).all(sessionId);
+  return rows.map((r) => ({
+    id: String(r.id),
+    documentId: String(r.document_id),
+    documentName: String(r.document_name),
+    event: String(r.event),
+    dateOrDuration: String(r.date_or_duration),
+    isoDate: r.iso_date ? String(r.iso_date) : null,
+    deadlineType: String(r.deadline_type),
+    responsibleParty: String(r.responsible_party),
+    clauseRef: String(r.clause_ref),
+    sourceLabel: String(r.source_label),
+    verified: Boolean(r.verified)
+  }));
+}
+function saveChatMessage(msg) {
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO messages (id, document_id, role, content, citations_json, insufficient_evidence, conflicting_clauses_note, model_used, error, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    msg.id,
+    msg.documentId,
+    msg.role,
+    msg.content,
+    JSON.stringify(msg.citations || []),
+    msg.insufficientEvidence ? 1 : 0,
+    msg.conflictingClausesNote ?? null,
+    msg.modelUsed ?? null,
+    msg.error ?? null,
+    msg.createdAt
+  );
+}
+function getChatHistory(documentId) {
+  const db = getDb();
+  const rows = db.prepare("SELECT * FROM messages WHERE document_id = ? ORDER BY created_at ASC").all(documentId);
+  return rows.map((r) => ({
+    id: String(r.id),
+    documentId: String(r.document_id),
+    role: String(r.role),
+    content: String(r.content),
+    citations: safeParseJson(String(r.citations_json || "[]"), []),
+    insufficientEvidence: Boolean(r.insufficient_evidence),
+    conflictingClausesNote: r.conflicting_clauses_note ? String(r.conflicting_clauses_note) : null,
+    modelUsed: r.model_used ? String(r.model_used) : void 0,
+    error: r.error ? String(r.error) : null,
+    createdAt: String(r.created_at)
+  }));
+}
+function clearChatHistory(documentId) {
+  const db = getDb();
+  db.prepare("DELETE FROM messages WHERE document_id = ?").run(documentId);
+}
+function logActivity(sessionId, documentId, action, detail) {
+  const db = getDb();
+  db.prepare(
+    "INSERT INTO activity_log (id, session_id, document_id, action, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+  ).run(
+    `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    sessionId,
+    documentId,
+    action,
+    detail,
+    (/* @__PURE__ */ new Date()).toISOString()
+  );
+}
+function recordReportExport(documentId, format, sections, filename) {
+  const db = getDb();
+  db.prepare(
+    "INSERT INTO reports_history (id, document_id, format, sections_json, filename, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+  ).run(
+    `rep-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    documentId,
+    format,
+    JSON.stringify(sections),
+    filename,
+    (/* @__PURE__ */ new Date()).toISOString()
+  );
+}
+function getDashboardMetrics(sessionId) {
+  const db = getDb();
+  const docs = listDocuments(sessionId);
+  const risks = getAllRisksForSession(sessionId);
+  const obligations = getAllObligationsForSession(sessionId);
+  const deadlines = getAllDeadlinesForSession(sessionId);
+  const actRows = db.prepare("SELECT * FROM activity_log WHERE session_id = ? ORDER BY created_at DESC LIMIT 8").all(sessionId);
+  const recentActivity = actRows.map((r) => ({
+    id: String(r.id),
+    sessionId: String(r.session_id),
+    documentId: r.document_id ? String(r.document_id) : null,
+    action: String(r.action),
+    detail: String(r.detail),
+    createdAt: String(r.created_at)
+  }));
+  const processed = docs.filter((d) => d.status === "ready");
+  const avgProcessingMs = processed.length > 0 ? Math.round(processed.reduce((sum, d) => sum + d.processingMs, 0) / processed.length) : 0;
+  return {
+    totalDocuments: docs.length,
+    processedDocuments: processed.length,
+    processingOrPending: docs.filter((d) => d.status === "processing").length,
+    failedDocuments: docs.filter((d) => d.status === "failed").length,
+    totalClauses: docs.reduce((s, d) => s + d.clauseCount, 0),
+    totalChunks: docs.reduce((s, d) => s + d.chunkCount, 0),
+    highRisks: risks.filter((r) => r.severity === "High").length,
+    mediumRisks: risks.filter((r) => r.severity === "Medium").length,
+    lowRisks: risks.filter((r) => r.severity === "Low").length,
+    infoRisks: risks.filter((r) => r.severity === "Informational").length,
+    totalRisks: risks.length,
+    totalObligations: obligations.length,
+    totalDeadlines: deadlines.length,
+    avgProcessingMs,
+    recentDocuments: docs.slice(0, 6),
+    recentActivity,
+    attentionRisks: risks.filter((r) => r.severity === "High" || r.severity === "Medium").slice(0, 6)
+  };
+}
+function getStorageStats(sessionId) {
+  const docs = listDocuments(sessionId);
+  let dbSize = 0;
+  try {
+    if (fs2.existsSync(DB_PATH)) {
+      dbSize = fs2.statSync(DB_PATH).size;
+    }
+  } catch {
+    dbSize = 0;
+  }
+  return {
+    storedDocuments: docs.length,
+    storedChunks: docs.reduce((s, d) => s + d.chunkCount, 0),
+    storageSizeBytes: docs.reduce((s, d) => s + d.sizeBytes, 0) + dbSize
+  };
+}
+function mapUserRow(row) {
+  return {
+    id: String(row.id),
+    fullName: String(row.full_name),
+    email: row.email ? String(row.email) : null,
+    phone: row.phone ? String(row.phone) : null,
+    organization: row.organization ? String(row.organization) : null,
+    passwordHash: String(row.password_hash),
+    role: row.role === "admin" ? "admin" : "member",
+    createdAt: String(row.created_at),
+    lastLoginAt: row.last_login_at ? String(row.last_login_at) : null
+  };
+}
+function toPublicUser(row) {
+  return {
+    id: row.id,
+    fullName: row.fullName,
+    email: row.email,
+    phone: row.phone,
+    organization: row.organization,
+    role: row.role,
+    createdAt: row.createdAt,
+    lastLoginAt: row.lastLoginAt
+  };
+}
+function createUserRecord(params) {
+  const db = getDb();
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  db.prepare(`
+    INSERT INTO users (id, full_name, email, phone, organization, password_hash, role, created_at, last_login_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    params.id,
+    params.fullName,
+    params.email,
+    params.phone,
+    params.organization,
+    params.passwordHash,
+    params.role || "member",
+    now,
+    now
+  );
+  return {
+    id: params.id,
+    fullName: params.fullName,
+    email: params.email,
+    phone: params.phone,
+    organization: params.organization,
+    role: params.role || "member",
+    createdAt: now,
+    lastLoginAt: now
+  };
+}
+function findUserByEmail(email) {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM users WHERE email = ? LIMIT 1").get(email);
+  return row ? mapUserRow(row) : null;
+}
+function findUserByPhone(phone) {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM users WHERE phone = ? LIMIT 1").get(phone);
+  return row ? mapUserRow(row) : null;
+}
+function findUserById(userId) {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM users WHERE id = ? LIMIT 1").get(userId);
+  return row ? mapUserRow(row) : null;
+}
+function updateUserLastLogin(userId) {
+  const db = getDb();
+  db.prepare("UPDATE users SET last_login_at = ? WHERE id = ?").run(
+    (/* @__PURE__ */ new Date()).toISOString(),
+    userId
+  );
+}
+function updateUserProfile(userId, updates) {
+  const db = getDb();
+  db.prepare(
+    "UPDATE users SET full_name = ?, organization = ?, email = ?, phone = ? WHERE id = ?"
+  ).run(updates.fullName, updates.organization, updates.email, updates.phone, userId);
+  const updated = findUserById(userId);
+  if (!updated) throw new Error("User not found.");
+  return toPublicUser(updated);
+}
+function updateUserPassword(userId, newPasswordHash) {
+  const db = getDb();
+  db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(newPasswordHash, userId);
+}
+function createAuthSession(params) {
+  const db = getDb();
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  db.prepare("DELETE FROM auth_sessions WHERE expires_at <= ?").run(now);
+  db.prepare(`
+    INSERT INTO auth_sessions (token_hash, user_id, user_agent, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(params.tokenHash, params.userId, params.userAgent, now, params.expiresAt);
+}
+function getAuthSessionUser(tokenHash) {
+  const db = getDb();
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const row = db.prepare(`
+      SELECT u.*
+      FROM auth_sessions s
+      JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ? AND s.expires_at > ?
+      LIMIT 1
+    `).get(tokenHash, now);
+  return row ? toPublicUser(mapUserRow(row)) : null;
+}
+function deleteAuthSession(tokenHash) {
+  const db = getDb();
+  db.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").run(tokenHash);
+}
+function revokeOtherAuthSessions(userId, keepTokenHash) {
+  const db = getDb();
+  db.prepare("DELETE FROM auth_sessions WHERE user_id = ? AND token_hash != ?").run(
+    userId,
+    keepTokenHash
+  );
+}
+
+// server/auth.ts
+var SESSION_COOKIE_NAME = "legalease_session";
+var SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1e3;
+function hashPassword(password) {
+  const salt = crypto2.randomBytes(16).toString("hex");
+  const derived = crypto2.scryptSync(password, salt, 64).toString("hex");
+  return `scrypt:${salt}:${derived}`;
+}
+function verifyPassword(password, storedHash) {
+  if (!storedHash || !storedHash.startsWith("scrypt:")) return false;
+  const parts = storedHash.split(":");
+  if (parts.length !== 3) return false;
+  const [, salt, hexDigest] = parts;
+  if (!salt || !hexDigest) return false;
+  try {
+    const candidate = crypto2.scryptSync(password, salt, 64);
+    const expected = Buffer.from(hexDigest, "hex");
+    if (candidate.length !== expected.length) return false;
+    return crypto2.timingSafeEqual(candidate, expected);
+  } catch {
+    return false;
+  }
+}
+function hashSessionToken(token) {
+  return crypto2.createHash("sha256").update(token).digest("hex");
+}
+function normalizeEmail(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed) || trimmed.length > 254) {
+    return null;
+  }
+  return trimmed;
+}
+function normalizePhone(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const hasPlus = trimmed.startsWith("+");
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) return null;
+  return hasPlus ? `+${digits}` : digits;
+}
+function parseCookieHeader(cookieHeader, name) {
+  if (!cookieHeader) return null;
+  const pairs = cookieHeader.split(";");
+  for (const pair of pairs) {
+    const idx = pair.indexOf("=");
+    if (idx === -1) continue;
+    const key = pair.slice(0, idx).trim();
+    if (key === name) {
+      return decodeURIComponent(pair.slice(idx + 1).trim());
+    }
+  }
+  return null;
+}
+function issueSessionForUser(req, res, userId) {
+  const token = crypto2.randomBytes(32).toString("base64url");
+  const tokenHash = hashSessionToken(token);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+  const userAgent = typeof req.headers["user-agent"] === "string" ? req.headers["user-agent"].slice(0, 240) : null;
+  createAuthSession({ tokenHash, userId, userAgent, expiresAt });
+  const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+  const isHttps = req.secure || forwardedProto === "https";
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1e3);
+  const cookieAttrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "HttpOnly",
+    "Path=/",
+    `Max-Age=${maxAgeSec}`,
+    "SameSite=None",
+    "Partitioned"
+  ];
+  if (isHttps || req.hostname === "localhost") {
+    cookieAttrs.push("Secure");
+  }
+  res.setHeader("Set-Cookie", cookieAttrs.join("; "));
+  return token;
+}
+function clearSessionCookie(req, res) {
+  const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+  const isHttps = req.secure || forwardedProto === "https";
+  const cookieAttrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    "HttpOnly",
+    "Path=/",
+    "Max-Age=0",
+    "SameSite=None",
+    "Partitioned"
+  ];
+  if (isHttps || req.hostname === "localhost") {
+    cookieAttrs.push("Secure");
+  }
+  res.setHeader("Set-Cookie", cookieAttrs.join("; "));
+}
+function extractSessionToken(req) {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === "string" && authHeader.toLowerCase().startsWith("bearer ")) {
+    const token = authHeader.slice(7).trim();
+    if (token.length >= 16) return { token, source: "bearer" };
+  }
+  const cookieToken = parseCookieHeader(req.headers.cookie, SESSION_COOKIE_NAME);
+  if (cookieToken && cookieToken.length >= 16) {
+    return { token: cookieToken, source: "cookie" };
+  }
+  return null;
+}
+function isSameOriginOrCustomHeader(req) {
+  if (req.headers["x-requested-with"]) return true;
+  const origin = req.headers.origin;
+  if (!origin || typeof origin !== "string") return false;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const expectedHost = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+    return Boolean(expectedHost && originHost === expectedHost);
+  } catch {
+    return false;
+  }
+}
+function resolveAuthenticatedUser(req) {
+  const extracted = extractSessionToken(req);
+  if (!extracted) return null;
+  const tokenHash = hashSessionToken(extracted.token);
+  const user = getAuthSessionUser(tokenHash);
+  if (!user) return null;
+  return { user, tokenHash, source: extracted.source };
+}
+function destroyRequestSession(req, res) {
+  const extracted = extractSessionToken(req);
+  if (extracted) {
+    deleteAuthSession(hashSessionToken(extracted.token));
+  }
+  clearSessionCookie(req, res);
+}
+function requireAuth(req, res, next) {
+  const resolved = resolveAuthenticatedUser(req);
+  if (!resolved) {
+    res.status(401).json({ error: "Please sign in to access your LegalEase workspace." });
+    return;
+  }
+  const isMutation = req.method === "POST" || req.method === "PUT" || req.method === "PATCH" || req.method === "DELETE";
+  if (isMutation && resolved.source === "cookie" && !isSameOriginOrCustomHeader(req)) {
+    res.status(403).json({ error: "Cross-site request blocked." });
+    return;
+  }
+  req.authUser = resolved.user;
+  req.authTokenHash = resolved.tokenHash;
+  req.sessionId = resolved.user.id;
+  next();
+}
+var authAttempts = /* @__PURE__ */ new Map();
+var WINDOW_MS = 10 * 60 * 1e3;
+var MAX_ATTEMPTS = 25;
+function checkAuthRateLimit(req, bucketKey) {
+  const ip = String(req.headers["x-forwarded-for"] || req.ip || "local").split(",")[0].trim();
+  const key = `${ip}:${bucketKey}`;
+  const now = Date.now();
+  const timestamps = (authAttempts.get(key) || []).filter((t) => now - t < WINDOW_MS);
+  if (timestamps.length >= MAX_ATTEMPTS) {
+    authAttempts.set(key, timestamps);
+    return false;
+  }
+  timestamps.push(now);
+  authAttempts.set(key, timestamps);
+  if (authAttempts.size > 5e3) {
+    for (const [k, list] of authAttempts.entries()) {
+      const fresh = list.filter((t) => now - t < WINDOW_MS);
+      if (fresh.length === 0) authAttempts.delete(k);
+      else authAttempts.set(k, fresh);
+    }
+  }
+  return true;
 }
 
 // server/document/extractor.ts
@@ -1429,7 +2427,7 @@ Return strict JSON only.`;
   const { rawText, providerUsed, modelUsed } = await generateStructuredJson({
     systemInstruction: FULL_ANALYSIS_SYSTEM_PROMPT,
     userPrompt,
-    thinkingLevel: "medium"
+    thinkingLevel: "low"
   });
   const parsed = FullAnalysisSchema.parse(parseJsonSafely(rawText));
   const clauseById = new Map(params.clauses.map((c) => [c.id, c]));
@@ -1554,687 +2552,8 @@ Return strict JSON only.`;
   };
 }
 
-// server/db/database.ts
-import { DatabaseSync } from "node:sqlite";
-import fs2 from "node:fs";
-var dbInstance = null;
-function getDb() {
-  if (dbInstance) return dbInstance;
-  ensureDataDirs();
-  dbInstance = new DatabaseSync(DB_PATH);
-  dbInstance.exec("PRAGMA journal_mode = WAL;");
-  dbInstance.exec("PRAGMA foreign_keys = ON;");
-  initSchema(dbInstance);
-  return dbInstance;
-}
-function initSchema(db) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS documents (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      filename TEXT NOT NULL,
-      display_name TEXT NOT NULL,
-      format TEXT NOT NULL,
-      size_bytes INTEGER NOT NULL,
-      sha256 TEXT NOT NULL,
-      page_count INTEGER,
-      clause_count INTEGER NOT NULL DEFAULT 0,
-      chunk_count INTEGER NOT NULL DEFAULT 0,
-      ocr_pages_count INTEGER NOT NULL DEFAULT 0,
-      ocr_used INTEGER NOT NULL DEFAULT 0,
-      embedding_model TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'processing',
-      error_message TEXT,
-      document_type TEXT,
-      is_sample INTEGER NOT NULL DEFAULT 0,
-      processing_ms INTEGER NOT NULL DEFAULT 0,
-      stages_json TEXT NOT NULL DEFAULT '[]',
-      stored_file_path TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_docs_session ON documents(session_id);
-    CREATE INDEX IF NOT EXISTS idx_docs_sha ON documents(session_id, sha256);
-
-    CREATE TABLE IF NOT EXISTS pages (
-      id TEXT PRIMARY KEY,
-      document_id TEXT NOT NULL,
-      page_number INTEGER NOT NULL,
-      text TEXT NOT NULL,
-      ocr_used INTEGER NOT NULL DEFAULT 0,
-      char_count INTEGER NOT NULL DEFAULT 0,
-      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS clauses (
-      id TEXT PRIMARY KEY,
-      document_id TEXT NOT NULL,
-      clause_index INTEGER NOT NULL,
-      clause_number TEXT NOT NULL,
-      section_heading TEXT NOT NULL,
-      page_number INTEGER,
-      original_text TEXT NOT NULL,
-      source_label TEXT NOT NULL,
-      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS chunks (
-      id TEXT PRIMARY KEY,
-      document_id TEXT NOT NULL,
-      clause_id TEXT NOT NULL,
-      chunk_index INTEGER NOT NULL,
-      clause_number TEXT NOT NULL,
-      section_heading TEXT NOT NULL,
-      page_number INTEGER,
-      source_label TEXT NOT NULL,
-      text TEXT NOT NULL,
-      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS vectors (
-      chunk_id TEXT PRIMARY KEY,
-      document_id TEXT NOT NULL,
-      model TEXT NOT NULL,
-      values_json TEXT NOT NULL,
-      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS analyses (
-      document_id TEXT PRIMARY KEY,
-      analysis_json TEXT NOT NULL,
-      generated_at TEXT NOT NULL,
-      provider_used TEXT NOT NULL,
-      model_used TEXT NOT NULL,
-      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS obligations (
-      id TEXT PRIMARY KEY,
-      document_id TEXT NOT NULL,
-      party TEXT NOT NULL,
-      category TEXT NOT NULL,
-      title TEXT NOT NULL,
-      description TEXT NOT NULL,
-      deadline_ref TEXT,
-      clause_ref TEXT NOT NULL,
-      source_label TEXT NOT NULL,
-      verified INTEGER NOT NULL DEFAULT 1,
-      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS deadlines (
-      id TEXT PRIMARY KEY,
-      document_id TEXT NOT NULL,
-      event TEXT NOT NULL,
-      date_or_duration TEXT NOT NULL,
-      iso_date TEXT,
-      deadline_type TEXT NOT NULL,
-      responsible_party TEXT NOT NULL,
-      clause_ref TEXT NOT NULL,
-      source_label TEXT NOT NULL,
-      verified INTEGER NOT NULL DEFAULT 1,
-      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS risks (
-      id TEXT PRIMARY KEY,
-      document_id TEXT NOT NULL,
-      title TEXT NOT NULL,
-      category TEXT NOT NULL,
-      severity TEXT NOT NULL,
-      original_clause TEXT NOT NULL,
-      plain_explanation TEXT NOT NULL,
-      why_it_matters TEXT NOT NULL,
-      practical_implications TEXT NOT NULL,
-      clause_ref TEXT NOT NULL,
-      page_number INTEGER,
-      source_label TEXT NOT NULL,
-      verified INTEGER NOT NULL DEFAULT 1,
-      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS messages (
-      id TEXT PRIMARY KEY,
-      document_id TEXT NOT NULL,
-      role TEXT NOT NULL,
-      content TEXT NOT NULL,
-      citations_json TEXT NOT NULL DEFAULT '[]',
-      insufficient_evidence INTEGER NOT NULL DEFAULT 0,
-      conflicting_clauses_note TEXT,
-      model_used TEXT,
-      error TEXT,
-      created_at TEXT NOT NULL,
-      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS activity_log (
-      id TEXT PRIMARY KEY,
-      session_id TEXT NOT NULL,
-      document_id TEXT,
-      action TEXT NOT NULL,
-      detail TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS reports_history (
-      id TEXT PRIMARY KEY,
-      document_id TEXT NOT NULL,
-      format TEXT NOT NULL,
-      sections_json TEXT NOT NULL,
-      filename TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
-    );
-  `);
-}
-function mapDocRow(row) {
-  return {
-    id: String(row.id),
-    sessionId: String(row.session_id),
-    filename: String(row.filename),
-    displayName: String(row.display_name),
-    format: String(row.format),
-    sizeBytes: Number(row.size_bytes),
-    sha256: String(row.sha256),
-    pageCount: row.page_count === null || row.page_count === void 0 ? null : Number(row.page_count),
-    clauseCount: Number(row.clause_count),
-    chunkCount: Number(row.chunk_count),
-    ocrPagesCount: Number(row.ocr_pages_count),
-    ocrUsed: Boolean(row.ocr_used),
-    embeddingModel: String(row.embedding_model || ""),
-    status: String(row.status),
-    errorMessage: row.error_message ? String(row.error_message) : null,
-    documentType: row.document_type ? String(row.document_type) : null,
-    isSample: Boolean(row.is_sample),
-    processingMs: Number(row.processing_ms || 0),
-    stages: safeParseJson(String(row.stages_json || "[]"), []),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at)
-  };
-}
-function safeParseJson(raw, fallback) {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return fallback;
-  }
-}
-function upsertDocument(doc, storedFilePath = null) {
-  const db = getDb();
-  db.prepare(`
-    INSERT INTO documents (
-      id, session_id, filename, display_name, format, size_bytes, sha256,
-      page_count, clause_count, chunk_count, ocr_pages_count, ocr_used,
-      embedding_model, status, error_message, document_type, is_sample,
-      processing_ms, stages_json, stored_file_path, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      display_name=excluded.display_name,
-      page_count=excluded.page_count,
-      clause_count=excluded.clause_count,
-      chunk_count=excluded.chunk_count,
-      ocr_pages_count=excluded.ocr_pages_count,
-      ocr_used=excluded.ocr_used,
-      embedding_model=excluded.embedding_model,
-      status=excluded.status,
-      error_message=excluded.error_message,
-      document_type=excluded.document_type,
-      processing_ms=excluded.processing_ms,
-      stages_json=excluded.stages_json,
-      stored_file_path=COALESCE(excluded.stored_file_path, documents.stored_file_path),
-      updated_at=excluded.updated_at
-  `).run(
-    doc.id,
-    doc.sessionId,
-    doc.filename,
-    doc.displayName,
-    doc.format,
-    doc.sizeBytes,
-    doc.sha256,
-    doc.pageCount,
-    doc.clauseCount,
-    doc.chunkCount,
-    doc.ocrPagesCount,
-    doc.ocrUsed ? 1 : 0,
-    doc.embeddingModel,
-    doc.status,
-    doc.errorMessage,
-    doc.documentType,
-    doc.isSample ? 1 : 0,
-    doc.processingMs,
-    JSON.stringify(doc.stages),
-    storedFilePath,
-    doc.createdAt,
-    doc.updatedAt
-  );
-}
-function listDocuments(sessionId) {
-  const db = getDb();
-  const rows = db.prepare("SELECT * FROM documents WHERE session_id = ? ORDER BY created_at DESC").all(sessionId);
-  return rows.map(mapDocRow);
-}
-function getDocumentById(sessionId, id) {
-  const db = getDb();
-  const row = db.prepare("SELECT * FROM documents WHERE id = ? AND session_id = ?").get(id, sessionId);
-  return row ? mapDocRow(row) : null;
-}
-function findDuplicateByHash(sessionId, sha256) {
-  const db = getDb();
-  const row = db.prepare("SELECT * FROM documents WHERE session_id = ? AND sha256 = ? AND status = ? LIMIT 1").get(sessionId, sha256, "ready");
-  return row ? mapDocRow(row) : null;
-}
-function deleteDocumentCascade(sessionId, id) {
-  const db = getDb();
-  const row = db.prepare("SELECT stored_file_path, display_name FROM documents WHERE id = ? AND session_id = ?").get(id, sessionId);
-  if (!row) return false;
-  if (row.stored_file_path && fs2.existsSync(row.stored_file_path)) {
-    try {
-      fs2.unlinkSync(row.stored_file_path);
-    } catch {
-    }
-  }
-  db.prepare("DELETE FROM documents WHERE id = ? AND session_id = ?").run(id, sessionId);
-  logActivity(sessionId, null, "Document deleted", `Removed "${row.display_name || id}" and its vectors, clauses, and analysis.`);
-  return true;
-}
-function savePagesClausesChunksVectors(documentId, pages, clauses, chunks, vectors) {
-  const db = getDb();
-  db.exec("BEGIN TRANSACTION;");
-  try {
-    db.prepare("DELETE FROM pages WHERE document_id = ?").run(documentId);
-    db.prepare("DELETE FROM clauses WHERE document_id = ?").run(documentId);
-    db.prepare("DELETE FROM chunks WHERE document_id = ?").run(documentId);
-    db.prepare("DELETE FROM vectors WHERE document_id = ?").run(documentId);
-    const insPage = db.prepare(
-      "INSERT INTO pages (id, document_id, page_number, text, ocr_used, char_count) VALUES (?, ?, ?, ?, ?, ?)"
-    );
-    for (const p of pages) {
-      insPage.run(p.id, documentId, p.pageNumber, p.text, p.ocrUsed ? 1 : 0, p.charCount);
-    }
-    const insClause = db.prepare(
-      "INSERT INTO clauses (id, document_id, clause_index, clause_number, section_heading, page_number, original_text, source_label) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-    );
-    for (const c of clauses) {
-      insClause.run(
-        c.id,
-        documentId,
-        c.clauseIndex,
-        c.clauseNumber,
-        c.sectionHeading,
-        c.pageNumber,
-        c.originalText,
-        c.sourceLabel
-      );
-    }
-    const insChunk = db.prepare(
-      "INSERT INTO chunks (id, document_id, clause_id, chunk_index, clause_number, section_heading, page_number, source_label, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    );
-    for (const ch of chunks) {
-      insChunk.run(
-        ch.id,
-        documentId,
-        ch.clauseId,
-        ch.chunkIndex,
-        ch.clauseNumber,
-        ch.sectionHeading,
-        ch.pageNumber,
-        ch.sourceLabel,
-        ch.text
-      );
-    }
-    const insVec = db.prepare(
-      "INSERT INTO vectors (chunk_id, document_id, model, values_json) VALUES (?, ?, ?, ?)"
-    );
-    for (const v of vectors) {
-      insVec.run(v.chunkId, documentId, v.model, JSON.stringify(v.values));
-    }
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
-}
-function getPages(documentId) {
-  const db = getDb();
-  const rows = db.prepare("SELECT * FROM pages WHERE document_id = ? ORDER BY page_number ASC").all(documentId);
-  return rows.map((r) => ({
-    id: String(r.id),
-    documentId: String(r.document_id),
-    pageNumber: Number(r.page_number),
-    text: String(r.text),
-    ocrUsed: Boolean(r.ocr_used),
-    charCount: Number(r.char_count)
-  }));
-}
-function getClauses(documentId) {
-  const db = getDb();
-  const rows = db.prepare("SELECT * FROM clauses WHERE document_id = ? ORDER BY clause_index ASC").all(documentId);
-  return rows.map((r) => ({
-    id: String(r.id),
-    documentId: String(r.document_id),
-    clauseIndex: Number(r.clause_index),
-    clauseNumber: String(r.clause_number),
-    sectionHeading: String(r.section_heading),
-    pageNumber: r.page_number === null ? null : Number(r.page_number),
-    originalText: String(r.original_text),
-    sourceLabel: String(r.source_label)
-  }));
-}
-function getChunks(documentId) {
-  const db = getDb();
-  const rows = db.prepare("SELECT * FROM chunks WHERE document_id = ? ORDER BY chunk_index ASC").all(documentId);
-  return rows.map((r) => ({
-    id: String(r.id),
-    documentId: String(r.document_id),
-    clauseId: String(r.clause_id),
-    chunkIndex: Number(r.chunk_index),
-    clauseNumber: String(r.clause_number),
-    sectionHeading: String(r.section_heading),
-    pageNumber: r.page_number === null ? null : Number(r.page_number),
-    sourceLabel: String(r.source_label),
-    text: String(r.text)
-  }));
-}
-function getVectors(documentId) {
-  const db = getDb();
-  const rows = db.prepare("SELECT chunk_id, document_id, model, values_json FROM vectors WHERE document_id = ?").all(documentId);
-  return rows.map((r) => ({
-    chunkId: String(r.chunk_id),
-    documentId: String(r.document_id),
-    model: String(r.model),
-    values: safeParseJson(String(r.values_json), [])
-  }));
-}
-function saveAnalysis(analysis) {
-  const db = getDb();
-  db.exec("BEGIN TRANSACTION;");
-  try {
-    db.prepare(`
-      INSERT INTO analyses (document_id, analysis_json, generated_at, provider_used, model_used)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(document_id) DO UPDATE SET
-        analysis_json=excluded.analysis_json,
-        generated_at=excluded.generated_at,
-        provider_used=excluded.provider_used,
-        model_used=excluded.model_used
-    `).run(
-      analysis.documentId,
-      JSON.stringify(analysis),
-      analysis.generatedAt,
-      analysis.providerUsed,
-      analysis.modelUsed
-    );
-    db.prepare("DELETE FROM obligations WHERE document_id = ?").run(analysis.documentId);
-    const insOb = db.prepare(
-      "INSERT INTO obligations (id, document_id, party, category, title, description, deadline_ref, clause_ref, source_label, verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    );
-    for (const o of analysis.obligations) {
-      insOb.run(
-        o.id,
-        analysis.documentId,
-        o.party,
-        o.category,
-        o.title,
-        o.description,
-        o.deadlineRef,
-        o.clauseRef,
-        o.sourceLabel,
-        o.verified ? 1 : 0
-      );
-    }
-    db.prepare("DELETE FROM deadlines WHERE document_id = ?").run(analysis.documentId);
-    const insDl = db.prepare(
-      "INSERT INTO deadlines (id, document_id, event, date_or_duration, iso_date, deadline_type, responsible_party, clause_ref, source_label, verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    );
-    for (const d of analysis.deadlines) {
-      insDl.run(
-        d.id,
-        analysis.documentId,
-        d.event,
-        d.dateOrDuration,
-        d.isoDate,
-        d.deadlineType,
-        d.responsibleParty,
-        d.clauseRef,
-        d.sourceLabel,
-        d.verified ? 1 : 0
-      );
-    }
-    db.prepare("DELETE FROM risks WHERE document_id = ?").run(analysis.documentId);
-    const insRisk = db.prepare(
-      "INSERT INTO risks (id, document_id, title, category, severity, original_clause, plain_explanation, why_it_matters, practical_implications, clause_ref, page_number, source_label, verified) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    );
-    for (const r of analysis.risks) {
-      insRisk.run(
-        r.id,
-        analysis.documentId,
-        r.title,
-        r.category,
-        r.severity,
-        r.originalClause,
-        r.plainExplanation,
-        r.whyItMatters,
-        r.practicalImplications,
-        r.clauseRef,
-        r.pageNumber,
-        r.sourceLabel,
-        r.verified ? 1 : 0
-      );
-    }
-    db.prepare("UPDATE documents SET document_type = ?, updated_at = ? WHERE id = ?").run(
-      analysis.summary.documentType,
-      analysis.generatedAt,
-      analysis.documentId
-    );
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
-}
-function getAnalysis(documentId) {
-  const db = getDb();
-  const row = db.prepare("SELECT analysis_json FROM analyses WHERE document_id = ?").get(documentId);
-  if (!row?.analysis_json) return null;
-  return safeParseJson(row.analysis_json, null);
-}
-function getAllRisksForSession(sessionId) {
-  const db = getDb();
-  const rows = db.prepare(`
-      SELECT r.*, d.display_name AS document_name
-      FROM risks r
-      JOIN documents d ON d.id = r.document_id
-      WHERE d.session_id = ?
-      ORDER BY CASE r.severity
-        WHEN 'High' THEN 1
-        WHEN 'Medium' THEN 2
-        WHEN 'Low' THEN 3
-        ELSE 4 END, r.id ASC
-    `).all(sessionId);
-  return rows.map((r) => ({
-    id: String(r.id),
-    documentId: String(r.document_id),
-    documentName: String(r.document_name),
-    title: String(r.title),
-    category: String(r.category),
-    severity: String(r.severity),
-    originalClause: String(r.original_clause),
-    plainExplanation: String(r.plain_explanation),
-    whyItMatters: String(r.why_it_matters),
-    practicalImplications: String(r.practical_implications),
-    clauseRef: String(r.clause_ref),
-    pageNumber: r.page_number === null ? null : Number(r.page_number),
-    sourceLabel: String(r.source_label),
-    verified: Boolean(r.verified)
-  }));
-}
-function getAllObligationsForSession(sessionId) {
-  const db = getDb();
-  const rows = db.prepare(`
-      SELECT o.*, d.display_name AS document_name
-      FROM obligations o
-      JOIN documents d ON d.id = o.document_id
-      WHERE d.session_id = ?
-      ORDER BY o.party ASC, o.category ASC
-    `).all(sessionId);
-  return rows.map((r) => ({
-    id: String(r.id),
-    documentId: String(r.document_id),
-    documentName: String(r.document_name),
-    party: String(r.party),
-    category: String(r.category),
-    title: String(r.title),
-    description: String(r.description),
-    deadlineRef: r.deadline_ref ? String(r.deadline_ref) : null,
-    clauseRef: String(r.clause_ref),
-    sourceLabel: String(r.source_label),
-    verified: Boolean(r.verified)
-  }));
-}
-function getAllDeadlinesForSession(sessionId) {
-  const db = getDb();
-  const rows = db.prepare(`
-      SELECT dl.*, d.display_name AS document_name
-      FROM deadlines dl
-      JOIN documents d ON d.id = dl.document_id
-      WHERE d.session_id = ?
-      ORDER BY CASE WHEN dl.iso_date IS NULL THEN 1 ELSE 0 END, dl.iso_date ASC
-    `).all(sessionId);
-  return rows.map((r) => ({
-    id: String(r.id),
-    documentId: String(r.document_id),
-    documentName: String(r.document_name),
-    event: String(r.event),
-    dateOrDuration: String(r.date_or_duration),
-    isoDate: r.iso_date ? String(r.iso_date) : null,
-    deadlineType: String(r.deadline_type),
-    responsibleParty: String(r.responsible_party),
-    clauseRef: String(r.clause_ref),
-    sourceLabel: String(r.source_label),
-    verified: Boolean(r.verified)
-  }));
-}
-function saveChatMessage(msg) {
-  const db = getDb();
-  db.prepare(`
-    INSERT INTO messages (id, document_id, role, content, citations_json, insufficient_evidence, conflicting_clauses_note, model_used, error, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    msg.id,
-    msg.documentId,
-    msg.role,
-    msg.content,
-    JSON.stringify(msg.citations || []),
-    msg.insufficientEvidence ? 1 : 0,
-    msg.conflictingClausesNote ?? null,
-    msg.modelUsed ?? null,
-    msg.error ?? null,
-    msg.createdAt
-  );
-}
-function getChatHistory(documentId) {
-  const db = getDb();
-  const rows = db.prepare("SELECT * FROM messages WHERE document_id = ? ORDER BY created_at ASC").all(documentId);
-  return rows.map((r) => ({
-    id: String(r.id),
-    documentId: String(r.document_id),
-    role: String(r.role),
-    content: String(r.content),
-    citations: safeParseJson(String(r.citations_json || "[]"), []),
-    insufficientEvidence: Boolean(r.insufficient_evidence),
-    conflictingClausesNote: r.conflicting_clauses_note ? String(r.conflicting_clauses_note) : null,
-    modelUsed: r.model_used ? String(r.model_used) : void 0,
-    error: r.error ? String(r.error) : null,
-    createdAt: String(r.created_at)
-  }));
-}
-function clearChatHistory(documentId) {
-  const db = getDb();
-  db.prepare("DELETE FROM messages WHERE document_id = ?").run(documentId);
-}
-function logActivity(sessionId, documentId, action, detail) {
-  const db = getDb();
-  db.prepare(
-    "INSERT INTO activity_log (id, session_id, document_id, action, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)"
-  ).run(
-    `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    sessionId,
-    documentId,
-    action,
-    detail,
-    (/* @__PURE__ */ new Date()).toISOString()
-  );
-}
-function recordReportExport(documentId, format, sections, filename) {
-  const db = getDb();
-  db.prepare(
-    "INSERT INTO reports_history (id, document_id, format, sections_json, filename, created_at) VALUES (?, ?, ?, ?, ?, ?)"
-  ).run(
-    `rep-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    documentId,
-    format,
-    JSON.stringify(sections),
-    filename,
-    (/* @__PURE__ */ new Date()).toISOString()
-  );
-}
-function getDashboardMetrics(sessionId) {
-  const db = getDb();
-  const docs = listDocuments(sessionId);
-  const risks = getAllRisksForSession(sessionId);
-  const obligations = getAllObligationsForSession(sessionId);
-  const deadlines = getAllDeadlinesForSession(sessionId);
-  const actRows = db.prepare("SELECT * FROM activity_log WHERE session_id = ? ORDER BY created_at DESC LIMIT 8").all(sessionId);
-  const recentActivity = actRows.map((r) => ({
-    id: String(r.id),
-    sessionId: String(r.session_id),
-    documentId: r.document_id ? String(r.document_id) : null,
-    action: String(r.action),
-    detail: String(r.detail),
-    createdAt: String(r.created_at)
-  }));
-  const processed = docs.filter((d) => d.status === "ready");
-  const avgProcessingMs = processed.length > 0 ? Math.round(processed.reduce((sum, d) => sum + d.processingMs, 0) / processed.length) : 0;
-  return {
-    totalDocuments: docs.length,
-    processedDocuments: processed.length,
-    processingOrPending: docs.filter((d) => d.status === "processing").length,
-    failedDocuments: docs.filter((d) => d.status === "failed").length,
-    totalClauses: docs.reduce((s, d) => s + d.clauseCount, 0),
-    totalChunks: docs.reduce((s, d) => s + d.chunkCount, 0),
-    highRisks: risks.filter((r) => r.severity === "High").length,
-    mediumRisks: risks.filter((r) => r.severity === "Medium").length,
-    lowRisks: risks.filter((r) => r.severity === "Low").length,
-    infoRisks: risks.filter((r) => r.severity === "Informational").length,
-    totalRisks: risks.length,
-    totalObligations: obligations.length,
-    totalDeadlines: deadlines.length,
-    avgProcessingMs,
-    recentDocuments: docs.slice(0, 6),
-    recentActivity,
-    attentionRisks: risks.filter((r) => r.severity === "High" || r.severity === "Medium").slice(0, 6)
-  };
-}
-function getStorageStats(sessionId) {
-  const docs = listDocuments(sessionId);
-  let dbSize = 0;
-  try {
-    if (fs2.existsSync(DB_PATH)) {
-      dbSize = fs2.statSync(DB_PATH).size;
-    }
-  } catch {
-    dbSize = 0;
-  }
-  return {
-    storedDocuments: docs.length,
-    storedChunks: docs.reduce((s, d) => s + d.chunkCount, 0),
-    storageSizeBytes: docs.reduce((s, d) => s + d.sizeBytes, 0) + dbSize
-  };
-}
-
 // server/db/seed.ts
-import crypto2 from "node:crypto";
+import crypto3 from "node:crypto";
 var SAMPLE_PAGES = [
   {
     pageNumber: 1,
@@ -2278,11 +2597,11 @@ IN WITNESS WHEREOF, the parties have executed this Agreement on the date first w
 function ensureSampleDocument(sessionId) {
   const existing = listDocuments(sessionId);
   if (existing.length > 0) return;
-  const sessionHash = crypto2.createHash("sha256").update(sessionId).digest("hex").slice(0, 12);
+  const sessionHash = crypto3.createHash("sha256").update(sessionId).digest("hex").slice(0, 12);
   const docId = `sample-lease-${sessionHash}`;
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const fullText = SAMPLE_PAGES.map((p) => p.text).join("\n\n");
-  const sha256 = crypto2.createHash("sha256").update(fullText).digest("hex");
+  const sha256 = crypto3.createHash("sha256").update(fullText).digest("hex");
   const pages = SAMPLE_PAGES.map((p) => ({
     id: `${docId}-pg-${p.pageNumber}`,
     documentId: docId,
@@ -3522,19 +3841,21 @@ ensureDataDirs();
 getDb();
 var app = express();
 app.disable("x-powered-by");
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "2mb" }));
-app.use((req, _res, next) => {
-  req.sessionId = resolveSessionId(
-    req.headers["x-session-id"]
-  );
-  next();
-});
 var upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_UPLOAD_BYTES + 1024, files: 1 }
 });
 function getSession(req) {
-  return req.sessionId || "default-workspace";
+  const userId = req.sessionId;
+  if (!userId) {
+    throw new Error("Authenticated workspace session missing.");
+  }
+  return userId;
+}
+function getAuthTokenHash(req) {
+  return req.authTokenHash || "";
 }
 function makeInitialStages() {
   return PIPELINE_STAGES_TEMPLATE.map((s) => ({
@@ -3552,6 +3873,145 @@ function setStage(stages, key, status, detail) {
 }
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", service: "LegalEase AI" });
+});
+var SignupSchema = z2.object({
+  fullName: z2.string().trim().min(2, "Please enter your full name.").max(100),
+  email: z2.string().optional().nullable(),
+  phone: z2.string().optional().nullable(),
+  organization: z2.string().trim().max(120).optional().nullable(),
+  password: z2.string().min(8, "Password must be at least 8 characters long.").max(128)
+});
+var LoginSchema = z2.object({
+  identifier: z2.string().trim().min(3, "Enter your email address or phone number.").max(254),
+  password: z2.string().min(1, "Enter your password.").max(128)
+});
+var ProfileSchema = z2.object({
+  fullName: z2.string().trim().min(2, "Please enter your full name.").max(100),
+  organization: z2.string().trim().max(120).optional().nullable(),
+  email: z2.string().optional().nullable(),
+  phone: z2.string().optional().nullable()
+});
+var ChangePasswordSchema = z2.object({
+  currentPassword: z2.string().min(1, "Enter your current password.").max(128),
+  newPassword: z2.string().min(8, "New password must be at least 8 characters long.").max(128)
+});
+app.get("/api/auth/me", (req, res) => {
+  const resolved = resolveAuthenticatedUser(req);
+  if (!resolved) {
+    res.status(401).json({ error: "Not signed in." });
+    return;
+  }
+  res.json({ user: resolved.user });
+});
+app.post("/api/auth/signup", (req, res) => {
+  if (!checkAuthRateLimit(req, "signup")) {
+    res.status(429).json({ error: "Too many signup attempts. Please wait a few minutes and try again." });
+    return;
+  }
+  const parsed = SignupSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid signup details." });
+    return;
+  }
+  const rawEmail = (parsed.data.email || "").trim();
+  const rawPhone = (parsed.data.phone || "").trim();
+  const email = rawEmail ? normalizeEmail(rawEmail) : null;
+  const phone = rawPhone ? normalizePhone(rawPhone) : null;
+  if (rawEmail && !email) {
+    res.status(400).json({ error: "Please enter a valid email address." });
+    return;
+  }
+  if (rawPhone && !phone) {
+    res.status(400).json({ error: "Please enter a valid phone number (7\u201315 digits, optional + country code)." });
+    return;
+  }
+  if (!email && !phone) {
+    res.status(400).json({ error: "Provide either an email address or a phone number to create an account." });
+    return;
+  }
+  if (email && findUserByEmail(email)) {
+    res.status(409).json({ error: "An account with this email address already exists. Please sign in." });
+    return;
+  }
+  if (phone && findUserByPhone(phone)) {
+    res.status(409).json({ error: "An account with this phone number already exists. Please sign in." });
+    return;
+  }
+  try {
+    const userId = `usr-${crypto4.randomUUID().slice(0, 12)}`;
+    const passwordHash = hashPassword(parsed.data.password);
+    const user = createUserRecord({
+      id: userId,
+      fullName: parsed.data.fullName,
+      email,
+      phone,
+      organization: parsed.data.organization?.trim() || null,
+      passwordHash,
+      role: "member"
+    });
+    ensureSampleDocument(user.id);
+    logActivity(user.id, null, "Account created", `Registered workspace for ${user.fullName}.`);
+    const token = issueSessionForUser(req, res, user.id);
+    res.status(201).json({ token, user });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg.includes("UNIQUE")) {
+      res.status(409).json({ error: "That email address or phone number is already registered." });
+      return;
+    }
+    res.status(500).json({ error: "Unable to create your account right now. Please try again." });
+  }
+});
+app.post("/api/auth/login", (req, res) => {
+  if (!checkAuthRateLimit(req, "login")) {
+    res.status(429).json({ error: "Too many sign-in attempts. Please wait a few minutes and try again." });
+    return;
+  }
+  const parsed = LoginSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Enter your credentials." });
+    return;
+  }
+  const rawId = parsed.data.identifier.trim();
+  const isEmail = rawId.includes("@");
+  const userRow = isEmail ? (() => {
+    const email = normalizeEmail(rawId);
+    return email ? findUserByEmail(email) : null;
+  })() : (() => {
+    const phone = normalizePhone(rawId);
+    if (phone) {
+      const direct = findUserByPhone(phone);
+      if (direct) return direct;
+      const alt = phone.startsWith("+") ? phone.slice(1) : `+${phone}`;
+      return findUserByPhone(alt);
+    }
+    return null;
+  })();
+  if (!userRow || !verifyPassword(parsed.data.password, userRow.passwordHash)) {
+    res.status(401).json({ error: "Invalid email/phone or password." });
+    return;
+  }
+  updateUserLastLogin(userRow.id);
+  ensureSampleDocument(userRow.id);
+  const token = issueSessionForUser(req, res, userRow.id);
+  const fresh = findUserById(userRow.id);
+  res.json({
+    token,
+    user: {
+      id: userRow.id,
+      fullName: userRow.fullName,
+      email: userRow.email,
+      phone: userRow.phone,
+      organization: userRow.organization,
+      role: userRow.role,
+      createdAt: userRow.createdAt,
+      lastLoginAt: fresh?.lastLoginAt || (/* @__PURE__ */ new Date()).toISOString()
+    }
+  });
+});
+app.post("/api/auth/logout", (req, res) => {
+  destroyRequestSession(req, res);
+  res.json({ ok: true });
 });
 var SAMPLE_FILES = {
   "Mutual_NDA_Agreement.pdf": { mime: "application/pdf", label: "Mutual NDA Agreement" },
@@ -3586,6 +4046,68 @@ app.get("/api/sample-documents/:filename", (req, res) => {
   res.setHeader("Content-Length", String(buffer.length));
   res.send(buffer);
 });
+app.use("/api", requireAuth);
+app.post("/api/auth/profile", (req, res) => {
+  const userId = getSession(req);
+  const parsed = ProfileSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid profile details." });
+    return;
+  }
+  const rawEmail = (parsed.data.email || "").trim();
+  const rawPhone = (parsed.data.phone || "").trim();
+  const email = rawEmail ? normalizeEmail(rawEmail) : null;
+  const phone = rawPhone ? normalizePhone(rawPhone) : null;
+  if (rawEmail && !email) {
+    res.status(400).json({ error: "Please enter a valid email address." });
+    return;
+  }
+  if (rawPhone && !phone) {
+    res.status(400).json({ error: "Please enter a valid phone number." });
+    return;
+  }
+  if (!email && !phone) {
+    res.status(400).json({ error: "Keep at least an email address or phone number on your account." });
+    return;
+  }
+  const existingEmail = email ? findUserByEmail(email) : null;
+  if (existingEmail && existingEmail.id !== userId) {
+    res.status(409).json({ error: "Another account already uses this email address." });
+    return;
+  }
+  const existingPhone = phone ? findUserByPhone(phone) : null;
+  if (existingPhone && existingPhone.id !== userId) {
+    res.status(409).json({ error: "Another account already uses this phone number." });
+    return;
+  }
+  const updated = updateUserProfile(userId, {
+    fullName: parsed.data.fullName,
+    organization: parsed.data.organization?.trim() || null,
+    email,
+    phone
+  });
+  res.json({ user: updated });
+});
+app.post("/api/auth/change-password", (req, res) => {
+  const userId = getSession(req);
+  const parsed = ChangePasswordSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid password details." });
+    return;
+  }
+  const userRow = findUserById(userId);
+  if (!userRow || !verifyPassword(parsed.data.currentPassword, userRow.passwordHash)) {
+    res.status(400).json({ error: "Current password is incorrect." });
+    return;
+  }
+  updateUserPassword(userId, hashPassword(parsed.data.newPassword));
+  const keepHash = getAuthTokenHash(req);
+  if (keepHash) {
+    revokeOtherAuthSessions(userId, keepHash);
+  }
+  logActivity(userId, null, "Password updated", "Changed account password and revoked other sessions.");
+  res.json({ ok: true });
+});
 async function ingestUploadedBuffer(params) {
   const { sessionId, originalName, buffer, forceReplace, autoAnalyze } = params;
   const stages = makeInitialStages();
@@ -3619,7 +4141,7 @@ async function ingestUploadedBuffer(params) {
     "completed",
     `Verified ${validation.format.toUpperCase()} signature and size limit.`
   );
-  const docId = existingDup && forceReplace ? existingDup.id : `doc-${crypto3.randomUUID().slice(0, 12)}`;
+  const docId = existingDup && forceReplace ? existingDup.id : `doc-${crypto4.randomUUID().slice(0, 12)}`;
   const safeName = sanitizeFilename(originalName);
   const storedName = `${docId}_${safeName}`;
   const storedPath = resolveSafePath(UPLOADS_DIR, storedName);
@@ -3959,7 +4481,7 @@ app.post("/api/chat/:documentId", async (req, res) => {
   }
   const { question, topK = 5 } = parsedBody.data;
   const userMsg = {
-    id: `msg-${crypto3.randomUUID().slice(0, 10)}`,
+    id: `msg-${crypto4.randomUUID().slice(0, 10)}`,
     documentId: doc.id,
     role: "user",
     content: question,
@@ -3985,7 +4507,7 @@ app.post("/api/chat/:documentId", async (req, res) => {
       history
     });
     const assistantMsg = {
-      id: `msg-${crypto3.randomUUID().slice(0, 10)}`,
+      id: `msg-${crypto4.randomUUID().slice(0, 10)}`,
       documentId: doc.id,
       role: "assistant",
       content: qaResult.answer,
@@ -4001,7 +4523,7 @@ app.post("/api/chat/:documentId", async (req, res) => {
   } catch (err) {
     const errMsg = toSafeErrorMessage(err);
     const assistantMsg = {
-      id: `msg-${crypto3.randomUUID().slice(0, 10)}`,
+      id: `msg-${crypto4.randomUUID().slice(0, 10)}`,
       documentId: doc.id,
       role: "assistant",
       content: `Unable to generate a grounded AI answer right now: ${errMsg}`,

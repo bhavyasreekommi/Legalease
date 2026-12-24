@@ -40,11 +40,11 @@ function CitationCard({ citation }: { citation: Citation }) {
       >
         <div className="flex items-center gap-2 min-w-0">
           {citation.verified ? (
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" aria-hidden="true" />
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
           ) : (
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
           )}
-          <span className="font-mono text-cyan-300 truncate">{citation.sourceLabel}</span>
+          <span className="font-mono text-sky-300 truncate">{citation.sourceLabel}</span>
           <span className="text-slate-500">·</span>
           <span className={citation.verified ? 'text-slate-300' : 'text-amber-300'}>
             {citation.verified ? 'Verified quote' : 'Unverified'}
@@ -154,7 +154,7 @@ export function AssistantView({
     <div className="flex flex-col h-[calc(100vh-5.5rem)] space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-50">
+          <h1 className="font-editorial text-2xl sm:text-[1.8rem] font-normal tracking-tight text-slate-50">
             Grounded AI Assistant
           </h1>
           <p className="mt-0.5 text-xs sm:text-sm text-slate-400">
@@ -249,7 +249,7 @@ export function AssistantView({
                   )}
 
                   {m.conflictingClausesNote && (
-                    <p className="rounded-lg border border-violet-500/25 bg-violet-500/10 px-3 py-2 text-[11px] text-violet-200">
+                    <p className="rounded-lg border border-amber-400/28 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
                       Possible clause tension: {m.conflictingClausesNote}
                     </p>
                   )}
